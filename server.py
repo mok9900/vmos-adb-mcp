@@ -190,8 +190,15 @@ def pull_file(name: str, offset: int = 0, length: int = 65536) -> dict:
         total = size_of(path)
         if total > MAX_FILE or offset > total:
             raise ValueError("File too large or offset exceeds file size")
-        command = shlex.join(["dd", "if=" + path, "bs=1", "skip=" + str(offset), "count=" + str(length)])
-        data = adb("exec-out", "sh", "-c", shlex.quote(command + " 2>/dev/null"), binary=True, timeout=60)
+        # adb pull avoids vendor-specific exec-out and toybox dd behavior.
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory) / "download"
+            adb("pull", path, str(local), timeout=120)
+            if local.stat().st_size != total:
+                raise RuntimeError("Transfer file changed")
+            with local.open("rb") as f:
+                f.seek(offset)
+                data = f.read(length)
         if len(data) != min(length, total - offset):
             raise RuntimeError("Transfer read length mismatch")
         return {"name": name, "offset": offset, "next_offset": offset + len(data),
