@@ -10,7 +10,8 @@ final class TransferStore {
     static final int CHUNK=96*1024;static final long MAX=64L*1024*1024;
     static final String SHARED="/sdcard/Download/VMOS-MCP";
     private final File dir;
-    TransferStore(Context c)throws IOException{dir=new File(c.getFilesDir(),"transfers");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Transfer folder unavailable");}
+    private final Context context;
+    TransferStore(Context c)throws IOException{context=c.getApplicationContext();dir=new File(c.getFilesDir(),"transfers");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Transfer folder unavailable");}
     private File file(String name)throws IOException{if(!name.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")||name.contains(".."))throw new IllegalArgumentException("Invalid filename");return new File(dir,name);}
     private static String quote(String s){return "'"+s.replace("'","'\"'\"'")+"'";}
     private static String shell(LocalAdb a,String c)throws Exception{return new String(a.readService("shell:"+c,65536),java.nio.charset.StandardCharsets.UTF_8).trim();}
@@ -47,6 +48,8 @@ final class TransferStore {
     String install(LocalAdb adb,String name,String expected,boolean confirm)throws Exception{
         if(!confirm||!name.toLowerCase(Locale.ROOT).endsWith(".apk")||!expected.matches("[a-fA-F0-9]{64}"))throw new IllegalArgumentException("Explicit confirmation and SHA-256 required");
         File f=file(name);require(f);if(!digest(f).equalsIgnoreCase(expected))throw new IOException("APK hash mismatch");
+        android.content.pm.PackageInfo pkg=context.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(),0);
+        if(pkg==null||pkg.packageName.equals(context.getPackageName()))throw new IOException("Invalid APK or active host replacement forbidden");
         String stage="/data/local/tmp/vmos-apk-"+UUID.randomUUID()+".apk";
         try{adb.sendFile(f,stage);if(!shell(adb,"sha256sum "+quote(stage)).startsWith(expected.toLowerCase(Locale.ROOT)+" "))throw new IOException("Stage hash mismatch");return shell(adb,"pm install "+quote(stage));}
         finally{try{shell(adb,"rm -f "+quote(stage));}catch(Exception ignored){}}

@@ -65,6 +65,7 @@ public final class HostService extends Service {
                 stage="MCP_BIND";
                 mcp=new McpServer(this,5555);mcp.start(10000,false);
                 status("LOCAL_MCP_LISTENING");
+                if(new File(getFilesDir(),"extended-test-enabled").isFile())try(FileOutputStream out=new FileOutputStream(new File(getFilesDir(),"extended-test-endpoint"))){out.write(mcp.url().getBytes(StandardCharsets.UTF_8));}
                 stage="MCP_INFO";
                 JSONObject info=rpc(mcp.url(),"device_info");
                 if(info.getJSONObject("result").optBoolean("isError"))throw new IOException("Local MCP failed");

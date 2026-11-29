@@ -52,6 +52,12 @@ public final class MainActivity extends Activity {
         label(help,"① 연결 정보가 저장되어 있다면 연결 시작을 누르세요.\n② 연결 상태가 준비 완료로 바뀌면 ChatGPT에서 VMOS 플러그인을 사용하세요.\n③ 연결이 끊기면 자동으로 재시도합니다. 앱 화면을 닫아도 서비스는 실행될 수 있습니다.",14,INK,false);
         configState=label(help,"",13,MUTED,false);
         settingsButton=button(help,"고급 설정 열기",false,this::openSettings);
+        button(help,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
+        label(help,"한글 입력: VMOS MCP 한글 입력기를 활성화하고 선택한 뒤 원하는 입력란을 터치하세요. 사용 후 기존 키보드로 전환할 수 있습니다.",13,MUTED,false);
+        button(help,"입력 테스트",false,()->{
+            EditText e=new EditText(this);e.setHint("여기에 테스트 문자를 입력하세요");e.setInputType(InputType.TYPE_CLASS_TEXT);e.setSingleLine(true);
+            new AlertDialog.Builder(this).setTitle("입력 테스트").setView(e).setNegativeButton("닫기",null).show();
+        });
         setContentView(scroll);root.requestFocus();refresh();
         if(new File(getFilesDir(),"bootstrap.json").exists())start();
     }

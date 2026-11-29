@@ -87,6 +87,7 @@ jobs:
           subprocess.run(["adb","-s","localhost:54231","shell","-T","run-as io.vmosbridge.host sh -c 'umask 077; mkdir -p files; cat > files/bootstrap.json'"],input=data,check=True,stdout=subprocess.DEVNULL)
           PY
           unset OPENAI_TUNNEL_ID CONTROL_PLANE_API_KEY
+          adb -s localhost:54231 shell "run-as io.vmosbridge.host touch files/extended-test-enabled"
           adb -s localhost:54231 logcat -c
           adb -s localhost:54231 shell am start -W -n io.vmosbridge.host/.MainActivity
           echo 'Host app launched; testing Korean settings dialog'
@@ -97,6 +98,7 @@ jobs:
             if grep -q 'NATIVE_TUNNEL_READY' <<< "$logs"; then
               grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_LISTENING|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|NATIVE_TUNNEL_READY' <<< "$logs" | tail -15
               echo 'HOST_NATIVE_TUNNEL_READY'
+              python host/extended_smoke.py
               exit 0
             fi
             if grep -q 'CONFIG_FAILED_' <<< "$logs"; then break; fi
