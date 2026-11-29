@@ -1,0 +1,42 @@
+name: VMOS internal ADB capability probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Android debugging capabilities
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass
+          adb start-server >/dev/null
+          bash bridge.sh &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
+          for i in {1..20}; do
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          for p in ro.build.version.release ro.product.cpu.abilist service.adb.tls.port service.adb.tcp.port persist.adb.tls_server.enable ro.adb.secure; do
+            val="$(adb -s localhost:54231 shell getprop "$p" | tr -d '\r')"
+            if [[ "$val" =~ ^[a-zA-Z0-9,_.-]+$ ]]; then printf '%s=%s\n' "$p" "$val"; else printf '%s=not reported\n' "$p"; fi
+          done
+          val="$(adb -s localhost:54231 shell settings get global adb_wifi_enabled | tr -d '\r')"
+          if [[ "$val" =~ ^[0-9]+$ ]]; then printf 'adb_wifi_enabled=%s\n' "$val"; else echo 'adb_wifi_enabled=not reported'; fi
+          echo 'ADB daemon listener port visibility (no addresses):'
+          adb -s localhost:54231 shell 'ss -lnt 2>/dev/null || true' | awk 'NR>1 {n=split($4,a,":"); if(a[n] ~ /^[0-9]+$/) print a[n]}' | sort -nu | head -40
+          echo 'Probe complete; no debugging settings changed'
