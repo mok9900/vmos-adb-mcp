@@ -1,0 +1,68 @@
+name: Verify native host recovery after Android reboot
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-reboot-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vmos-native-apk
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reboot once and observe autonomous recovery without launching the host app
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass
+          adb start-server >/dev/null
+          bash bridge.sh &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
+          for i in {1..30}; do
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          old="$(adb -s localhost:54231 shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+          test -n "$old"
+          adb -s localhost:54231 shell pidof io.vmosbridge.host >/dev/null
+          adb -s localhost:54231 logcat -d -s VmosHost:I | grep -q NATIVE_TUNNEL_READY
+          echo 'Pre-reboot host running; performing one Android reboot'
+          adb -s localhost:54231 reboot || true
+          began=$SECONDS
+          changed=false
+          for i in {1..100}; do
+            new="$(timeout 5 adb -s localhost:54231 shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+            if [[ -n "$new" && "$new" != "$old" && "$new" =~ ^[0-9a-f-]{36}$ ]]; then
+              changed=true
+              if [[ "$(timeout 5 adb -s localhost:54231 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            fi
+            sleep 3
+          done
+          test "$changed" = true || { echo 'BOOT_ID_DID_NOT_CHANGE_OR_NOT_OBSERVED'; exit 1; }
+          test "$(adb -s localhost:54231 shell getprop sys.boot_completed | tr -d '\r')" = 1
+          echo "ANDROID_REBOOT_VERIFIED elapsed=$((SECONDS-began))s"
+          for i in {1..45}; do
+            logs="$(adb -s localhost:54231 logcat -d -s VmosHost:I 2>/dev/null || true)"
+            if grep -q NATIVE_TUNNEL_READY <<< "$logs" && adb -s localhost:54231 shell pidof io.vmosbridge.host >/dev/null 2>&1; then
+              grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_LISTENING|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|NATIVE_TUNNEL_READY' <<< "$logs" | tail -12
+              echo "AUTONOMOUS_BOOT_RECOVERY_PASS elapsed=$((SECONDS-began))s"
+              exit 0
+            fi
+            sleep 4
+          done
+          grep -E 'CONFIG_FAILED_|HOST_RETRY_|HOST_DIAGNOSTIC|LOCAL_ADB_READY|LOCAL_MCP_|TUNNEL_' <<< "$logs" | tail -20 || true
+          echo 'Automatic host recovery was not observed; no manual app launch performed'
+          exit 1
