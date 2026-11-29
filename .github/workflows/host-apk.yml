@@ -1,8 +1,5 @@
 name: Native VMOS host build and private tunnel test
 on:
-  push:
-    branches: [main]
-    paths: ['host/**', '.github/workflows/host-apk.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -67,19 +64,7 @@ jobs:
             sleep 2
           done
           test "$(adb -s localhost:54231 get-state)" = device
-          if ! adb -s localhost:54231 install -r host/app/build/outputs/apk/debug/app-debug.apk >"$RUNNER_TEMP/vmos-host-install.log" 2>&1; then
-            if grep -q INSTALL_FAILED_UPDATE_INCOMPATIBLE "$RUNNER_TEMP/vmos-host-install.log"; then
-              echo 'Replacing only the development VMOS MCP Host app; credentials will be provisioned again'
-              adb -s localhost:54231 shell am force-stop io.vmosbridge.host
-              adb -s localhost:54231 uninstall io.vmosbridge.host
-              adb -s localhost:54231 install host/app/build/outputs/apk/debug/app-debug.apk
-            else
-              cat "$RUNNER_TEMP/vmos-host-install.log"
-              exit 1
-            fi
-          else
-            cat "$RUNNER_TEMP/vmos-host-install.log"
-          fi
+          adb -s localhost:54231 install -r host/app/build/outputs/apk/debug/app-debug.apk
           adb -s localhost:54231 shell am force-stop io.vmosbridge.host
           python - <<'PY'
           import json, os, subprocess

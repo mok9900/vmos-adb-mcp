@@ -32,8 +32,8 @@ public final class MainActivity extends Activity {
   button(l,"프록시 적용 앱 선택",this::choose);
   button(l,"설정 저장",()->save(false));
   button(l,"저장하고 연결",()->save(true));
-  button(l,"연결 중지",()->stopService(new Intent(this,ProxyService.class)));
-  label(l,"임의의 프록시 업체에서 받은 서버 주소·포트·인증 정보를 입력하세요. 다른 VPN 앱이 연결되어 있다면 먼저 연결을 종료하세요. 연결 중에는 선택 목록을 바꾸려면 먼저 중지한 뒤 다시 연결하세요.",14);
+  button(l,"연결 중지",()->ProxyService.request(this,false));
+  label(l,"임의의 프록시 업체에서 받은 서버 주소·포트·인증 정보를 입력하세요. 다른 VPN 앱이 연결되어 있다면 먼저 연결을 종료하세요. ChatGPT 플러그인에서도 앱별 적용을 변경할 수 있습니다. 변경 시 VPN이 재구성되어 연결이 잠시 끊길 수 있습니다.",14);
   label(l,"HTTP CONNECT는 TCP만 지원합니다. UDP·IPv6 지원은 제한되며 실제 IP 및 DNS 경로는 연결 후 확인해야 합니다.",14);
   setContentView(scroll);l.requestFocus();
   try{JSONObject c=Config.load(this);if(c!=null){type.setSelection(c.getString("type").equals("http")?1:0);host.setText(c.getString("host"));port.setText(""+c.getInt("port"));user.setText(c.optString("user"));password.setText(c.optString("password"));JSONArray a=c.getJSONArray("apps");for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception e){state.setText("저장 정보 읽기 실패");}
@@ -58,10 +58,10 @@ public final class MainActivity extends Activity {
  }
  private void save(boolean connect){
   try{JSONObject j=new JSONObject().put("type",type.getSelectedItemPosition()==0?"socks5":"http").put("host",host.getText().toString().trim()).put("port",Integer.parseInt(port.getText().toString().trim())).put("user",user.getText().toString()).put("password",password.getText().toString()).put("apps",new JSONArray(chosen));Config.save(this,j);
-   if(connect){Intent permission=VpnService.prepare(this);if(permission!=null)startActivityForResult(permission,81);else startForegroundService(new Intent(this,ProxyService.class));}else Toast.makeText(this,"저장 완료",Toast.LENGTH_SHORT).show();
+   if(connect&&chosen.isEmpty()){Toast.makeText(this,"적용할 앱을 선택하세요.",Toast.LENGTH_SHORT).show();return;}if(connect){Intent permission=VpnService.prepare(this);if(permission!=null)startActivityForResult(permission,81);else ProxyService.request(this,true);}else Toast.makeText(this,"저장 완료",Toast.LENGTH_SHORT).show();
   }catch(Exception e){Toast.makeText(this,"서버 주소, 포트, 인증 정보 및 적용 앱을 확인하세요.",Toast.LENGTH_LONG).show();}
  }
- @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==81&&result==RESULT_OK)startForegroundService(new Intent(this,ProxyService.class));}
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==81&&result==RESULT_OK)ProxyService.request(this,true);}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(refresh);handler.post(refresh);}
  @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
 }

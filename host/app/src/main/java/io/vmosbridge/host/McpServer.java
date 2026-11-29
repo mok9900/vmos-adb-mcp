@@ -48,7 +48,7 @@ final class McpServer extends NanoHTTPD {
                     case "initialize":
                         String ver=p.optString("protocolVersion","2025-03-26");
                         if(!Set.of("2025-03-26","2025-06-18","2025-11-25").contains(ver))ver="2025-06-18";
-                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.3.0"));break;
+                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.4.0"));break;
                     case "ping":result=new JSONObject();break;
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
                     case "tools/call":
@@ -87,10 +87,15 @@ final class McpServer extends NanoHTTPD {
             .put(tool("file_sha256","Read staged file SHA-256.","name","string"))
             .put(tool("publish_file","Copy a staged file to Download/VMOS-MCP without overwriting.","name","string"))
             .put(tool("import_file","Copy a file from Download/VMOS-MCP into staging.","name","string"))
-            .put(tool("install_apk","Install a user-approved staged APK after SHA-256 verification.","name","string","sha256","string","confirm","boolean"));
+            .put(tool("install_apk","Install a user-approved staged APK after SHA-256 verification.","name","string","sha256","string","confirm","boolean"))
+            .put(tool("proxy_status","Read proxy manager status, selected and currently routed apps. Never returns credentials."))
+            .put(tool("proxy_list_apps","List installed eligible apps and their proxy selection and routing status."))
+            .put(tool("proxy_set_app","Enable or disable proxy routing for one installed package using the saved proxy profile. May require Android VPN approval. Protected MCP apps cannot be selected.","package","string","enabled","boolean"))
+            .put(tool("proxy_set_enabled","Start or stop proxy routing for the saved app selection. Does not bypass Android VPN approval.","enabled","boolean"));
     }
     private JSONObject call(String name,JSONObject a)throws Exception{
         synchronized(lock){
+            if(name.startsWith("proxy_"))return proxyControl(name,a);
             LocalAdb adb=LocalAdb.get(context);
             if(name.equals("reconnect")){
                 if(!adb.connectLocal(adbPort))throw new IOException("ADB not connected");
@@ -128,6 +133,20 @@ final class McpServer extends NanoHTTPD {
                 default:throw new IllegalArgumentException();
             }
         }
+    }
+    private JSONObject proxyControl(String name,JSONObject args)throws Exception{
+        String method;android.os.Bundle b=new android.os.Bundle();
+        switch(name){
+            case "proxy_status":method="status";break;
+            case "proxy_list_apps":method="apps";break;
+            case "proxy_set_app":method="set_app";b.putString("package",args.getString("package"));b.putBoolean("enabled",args.getBoolean("enabled"));break;
+            case "proxy_set_enabled":method="set_enabled";b.putBoolean("enabled",args.getBoolean("enabled"));break;
+            default:throw new IllegalArgumentException();
+        }
+        android.os.Bundle reply=context.getContentResolver().call(android.net.Uri.parse("content://io.vmosbridge.proxy.control"),method,null,b);
+        if(reply==null||reply.getString("json")==null)throw new IOException("Proxy manager unavailable");
+        JSONObject out=new JSONObject(reply.getString("json"));
+        JSONObject result=text(out.toString());if(!out.optBoolean("ok"))result.put("isError",true);return result;
     }
     private static String shell(LocalAdb adb,String cmd,int max)throws Exception{return new String(adb.readService("shell:"+cmd,max),StandardCharsets.UTF_8).trim();}
     private static String run(LocalAdb adb,String cmd)throws Exception{String v=shell(adb,cmd+"; echo __VMOS_EXIT__$?",65536);if(!v.endsWith("__VMOS_EXIT__0"))throw new IOException("Android command failed");return v.substring(0,v.lastIndexOf("__VMOS_EXIT__")).trim()+"\nOK";}

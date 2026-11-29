@@ -1,8 +1,5 @@
 name: Build and install VMOS app-specific proxy manager
 on:
-  push:
-    branches: [main]
-    paths: ['proxy/**','.github/workflows/proxy-apk.yml']
   workflow_dispatch:
 permissions:
   contents: read
