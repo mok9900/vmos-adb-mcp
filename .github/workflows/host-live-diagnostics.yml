@@ -1,0 +1,68 @@
+name: Inspect running native host without reinstall
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/host-live-diagnostics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect existing Android host and tunnel health
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass
+          adb start-server >/dev/null
+          bash bridge.sh &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
+          for i in {1..20}; do
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          adb -s localhost:54231 logcat -d -s VmosHost:I | grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_|NATIVE_BINARY_IN_APP_PASS|NATIVE_TUNNEL_READY|TUNNEL_PROCESS|HOST_RETRY_|HOST_DIAGNOSTIC|MCP_TOOL_ERROR' | tail -25 || true
+          python - <<'PY'
+          import json, subprocess, urllib.request, re
+          adb=["adb","-s","localhost:54231"]
+          def run(*args):
+              return subprocess.check_output(adb+list(args),timeout=15)
+          ps=run("shell","ps -A -o PID,NAME,ARGS").decode(errors="replace")
+          ports=[]
+          for line in ps.splitlines():
+              if "libtunnel_client.so" not in line: continue
+              m=re.search(r"--health\.listen-addr\s+127\.0\.0\.1:(\d+)",line)
+              if m: ports.append(int(m.group(1)))
+          print("Native tunnel processes:",len(ports))
+          if not ports: raise SystemExit("Native tunnel process not found")
+          for port in ports:
+              local=run("forward","tcp:0",f"tcp:{port}").decode().strip()
+              try:
+                  for path in ["/readyz","/health/control-plane","/health/mcp","/health/dispatcher"]:
+                      try:
+                          with urllib.request.urlopen(f"http://127.0.0.1:{local}{path}",timeout=5) as response:
+                              raw=response.read(65536)
+                              print(path,"HTTP",response.status)
+                              try: d=json.loads(raw)
+                              except ValueError: continue
+                              def safe(v):
+                                  if isinstance(v,dict):
+                                      return {k:safe(x) for k,x in v.items() if k in {"status","state","reason_code","observed_at","limited","details","ready","live","last_poll_at","last_success_at","last_error_at","last_http_status","polls","poll","last_poll","requests","request_count","success_count","failure_count","consecutive_failures","last_error_kind","last_success","last_failure","channels","main","transport","component","snapshot_at","in_flight","last_status_code"}}
+                                  if isinstance(v,list):return [safe(x) for x in v[:8]]
+                                  if isinstance(v,(bool,int,float)) or v is None:return v
+                                  if isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,80}",v):return v
+                                  return "<omitted>"
+                              print(json.dumps(safe(d)))
+                      except Exception as e: print(path,type(e).__name__,getattr(e,"code",""))
+              finally:run("forward","--remove",f"tcp:{local}")
+          PY
