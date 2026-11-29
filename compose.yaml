@@ -1,0 +1,10 @@
+services:
+  vmos-mcp:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    init: true
+    volumes:
+      - mcp-home:/home/mcpuser
+volumes:
+  mcp-home:
