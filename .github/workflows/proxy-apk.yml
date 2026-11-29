@@ -59,7 +59,10 @@ jobs:
           done
           test "$(adb -s localhost:54231 get-state)" = device
           adb -s localhost:54231 shell pidof io.vmosbridge.host >/dev/null
-          adb -s localhost:54231 install -r proxy/app/build/outputs/apk/debug/app-debug.apk
+          if ! adb -s localhost:54231 install -r proxy/app/build/outputs/apk/debug/app-debug.apk; then
+            echo 'Update requires matching signing certificate; existing app and configuration preserved'
+            exit 1
+          fi
           adb -s localhost:54231 shell am start -W -n io.vmosbridge.proxy/.MainActivity
           adb -s localhost:54231 shell pidof io.vmosbridge.proxy >/dev/null
           adb -s localhost:54231 shell pidof io.vmosbridge.host >/dev/null
