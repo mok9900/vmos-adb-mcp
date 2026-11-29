@@ -1,0 +1,109 @@
+package io.vmosbridge.host;
+
+import android.content.Context;
+import android.util.Base64;
+import fi.iki.elonen.NanoHTTPD;
+import org.json.*;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.*;
+import java.io.*;
+
+final class McpServer extends NanoHTTPD {
+    private final Context context;
+    private final String path;
+    private final int adbPort;
+    private final Object lock=new Object();
+
+    McpServer(Context context,int adbPort)throws IOException {
+        super("127.0.0.1",0);
+        this.context=context.getApplicationContext(); this.adbPort=adbPort;
+        byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);
+        this.path="/"+Base64.encodeToString(secret,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING)+"/mcp";
+    }
+    String url(){return "http://127.0.0.1:"+getListeningPort()+path;}
+
+    @Override public Response serve(IHTTPSession s) {
+        if(!path.equals(s.getUri()))return newFixedLengthResponse(Response.Status.NOT_FOUND,MIME_PLAINTEXT,"Not found");
+        String origin=s.getHeaders().get("origin");
+        if(origin!=null&&!origin.equals("http://127.0.0.1:"+getListeningPort()))
+            return newFixedLengthResponse(Response.Status.FORBIDDEN,MIME_PLAINTEXT,"Invalid origin");
+        if(s.getMethod()!=Method.POST)return newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED,MIME_PLAINTEXT,"POST required");
+        try {
+            String len=s.getHeaders().get("content-length");
+            if(len==null||Long.parseLong(len)>262144)return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Invalid request size");
+            Map<String,String> files=new HashMap<>();s.parseBody(files);
+            JSONObject req=new JSONObject(files.getOrDefault("postData",""));
+            if(!req.has("id"))return newFixedLengthResponse(Response.Status.ACCEPTED,MIME_PLAINTEXT,"");
+            Object id=req.get("id");
+            try{
+                String method=req.getString("method");
+                JSONObject p=req.optJSONObject("params");if(p==null)p=new JSONObject();
+                JSONObject result;
+                switch(method){
+                    case "initialize":
+                        String ver=p.optString("protocolVersion","2025-03-26");
+                        if(!Set.of("2025-03-26","2025-06-18","2025-11-25").contains(ver))ver="2025-06-18";
+                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.2.0"));break;
+                    case "ping":result=new JSONObject();break;
+                    case "tools/list":result=new JSONObject().put("tools",tools());break;
+                    case "tools/call":
+                        JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
+                        try{result=call(p.getString("name"),args);}catch(Exception e){result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
+                    default:return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32601).put("message","Method not found")));
+                }
+                return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result));
+            }catch(Exception e){return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32602).put("message","Invalid request")));}
+        }catch(Exception e){return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Invalid JSON");}
+    }
+    private Response json(JSONObject obj){Response r=newFixedLengthResponse(Response.Status.OK,"application/json",obj.toString());r.addHeader("Cache-Control","no-store");return r;}
+    private static JSONObject tool(String name,String description,String... props)throws JSONException{
+        JSONObject schema=new JSONObject().put("type","object").put("additionalProperties",false), properties=new JSONObject();JSONArray required=new JSONArray();
+        for(int i=0;i<props.length;i+=2){properties.put(props[i],new JSONObject().put("type",props[i+1]));required.put(props[i]);}
+        schema.put("properties",properties).put("required",required);
+        return new JSONObject().put("name",name).put("description",description).put("inputSchema",schema);
+    }
+    private JSONArray tools()throws JSONException{
+        return new JSONArray()
+            .put(tool("device_info","Read this VMOS Android device information."))
+            .put(tool("screenshot","Capture the current authorized Android screen."))
+            .put(tool("tap","Tap screen coordinates.","x","integer","y","integer"))
+            .put(tool("swipe","Swipe screen coordinates with duration in ms.","x1","integer","y1","integer","x2","integer","y2","integer","duration_ms","integer"))
+            .put(tool("input_text","Type printable ASCII text into the focused field.","value","string"))
+            .put(tool("navigation","Send HOME, BACK, ENTER, APP_SWITCH or ESCAPE.","key","string"))
+            .put(tool("list_apps","List third-party app package names."))
+            .put(tool("launch_app","Launch an installed app by package name.","package","string"))
+            .put(tool("ui_dump","Read current Android UI hierarchy."))
+            .put(tool("reconnect","Check or reconnect the internal ADB session."));
+    }
+    private JSONObject call(String name,JSONObject a)throws Exception{
+        synchronized(lock){
+            LocalAdb adb=LocalAdb.get(context);
+            if(!adb.isConnected()||name.equals("reconnect")){
+                if(!adb.connectLocal(adbPort))throw new IOException("ADB not connected");
+            }
+            switch(name){
+                case "reconnect":return text("device");
+                case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
+                case "screenshot":{
+                    byte[] png=Base64.decode(shell(adb,"screencap -p | base64",12582912),Base64.DEFAULT);
+                    if(png.length<8||png[0]!=(byte)0x89||png[1]!=0x50||png[2]!=0x4e||png[3]!=0x47)throw new IOException("Invalid PNG");
+                    return new JSONObject().put("content",new JSONArray().put(new JSONObject().put("type","image").put("mimeType","image/png").put("data",Base64.encodeToString(png,Base64.NO_WRAP))));
+                }
+                case "tap":return text(run(adb,"input tap "+coord(a,"x")+" "+coord(a,"y")));
+                case "swipe":{int d=a.getInt("duration_ms");if(d<50||d>5000)throw new IllegalArgumentException();return text(run(adb,"input swipe "+coord(a,"x1")+" "+coord(a,"y1")+" "+coord(a,"x2")+" "+coord(a,"y2")+" "+d));}
+                case "input_text":{String v=a.getString("value");if(v.length()>300||!v.matches("[ -~]+")||v.contains("%s"))throw new IllegalArgumentException();return text(run(adb,"input text "+quote(v.replace(" ","%s"))));}
+                case "navigation":{String k=a.getString("key");if(!Set.of("HOME","BACK","ENTER","APP_SWITCH","ESCAPE").contains(k))throw new IllegalArgumentException();return text(run(adb,"input keyevent KEYCODE_"+k));}
+                case "list_apps":return text(shell(adb,"pm list packages -3",262144));
+                case "launch_app":{String p=a.getString("package");if(!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException();return text(run(adb,"monkey -p "+quote(p)+" -c android.intent.category.LAUNCHER 1"));}
+                case "ui_dump":return text(shell(adb,"uiautomator dump /data/local/tmp/vmos_host_ui.xml >/dev/null && cat /data/local/tmp/vmos_host_ui.xml; rm -f /data/local/tmp/vmos_host_ui.xml",262144));
+                default:throw new IllegalArgumentException();
+            }
+        }
+    }
+    private static String shell(LocalAdb adb,String cmd,int max)throws Exception{return new String(adb.readService("shell:"+cmd,max),StandardCharsets.UTF_8).trim();}
+    private static String run(LocalAdb adb,String cmd)throws Exception{String v=shell(adb,cmd+"; echo __VMOS_EXIT__$?",65536);if(!v.endsWith("__VMOS_EXIT__0"))throw new IOException("Android command failed");return v.substring(0,v.lastIndexOf("__VMOS_EXIT__")).trim()+"\nOK";}
+    private static int coord(JSONObject a,String key)throws JSONException{int n=a.getInt(key);if(n<0||n>10000)throw new IllegalArgumentException();return n;}
+    private static String quote(String v){return "'"+v.replace("'","'\"'\"'")+"'";}
+    private static JSONObject text(String s)throws JSONException{return new JSONObject().put("content",new JSONArray().put(new JSONObject().put("type","text").put("text",s)));}
+}
