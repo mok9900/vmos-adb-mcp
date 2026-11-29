@@ -1,0 +1,56 @@
+name: Android native tunnel binary compatibility
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-tunnel-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test official ARM64 tunnel executable on Android
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass unzip file
+          adb start-server >/dev/null
+          bash bridge.sh &
+          pid=$!
+          remote="/data/local/tmp/vmos-tunnel-probe-$GITHUB_RUN_ID"
+          trap 'adb -s localhost:54231 shell rm -rf "$remote" >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
+          for i in {1..20}; do
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          tag=v0.0.21
+          archive="tunnel-client-$tag-linux-arm64.zip"
+          base="https://github.com/openai/tunnel-client/releases/download/$tag"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep -F "$archive" SHA256SUMS.txt | sha256sum --check --strict
+          mkdir tunnel-test
+          unzip -q "$archive" -d tunnel-test
+          client="$(find tunnel-test -type f -name tunnel-client -print -quit)"
+          test -n "$client"
+          file "$client"
+          adb -s localhost:54231 shell mkdir -p "$remote"
+          adb -s localhost:54231 push "$client" "$remote/tunnel-client" >/dev/null
+          adb -s localhost:54231 shell chmod 700 "$remote/tunnel-client"
+          if timeout 20 adb -s localhost:54231 shell "$remote/tunnel-client" help >/tmp/tunnel-help.txt 2>&1; then
+            echo 'NATIVE_TUNNEL_EXECUTABLE_PASS (Android shell context; app context not yet tested)'
+          else
+            echo 'NATIVE_TUNNEL_EXECUTABLE_FAILED'
+            head -10 /tmp/tunnel-help.txt
+            exit 1
+          fi
