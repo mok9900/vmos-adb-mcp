@@ -31,3 +31,16 @@ ASCII works without extra apps. Unicode requires an explicitly installed and sel
 ## Verification
 
 CI checks MCP discovery, device info, screen capture, ADB reconnect status and a chunked UTF-8 file round trip. It does not install APKs or change the active keyboard automatically.
+
+## Native Android host (no additional virtualization)
+
+Two Android projects are present:
+
+- `native/`: diagnostic APK. Verified on VMOS Android 11 that the app can connect to its own loopback ADB listener (port 5555) and execute `id` as shell.
+- `host/`: standalone APK with the local ADB client, stateless HTTP MCP service bound only to loopback with a randomized path, Android Keystore-encrypted tunnel configuration, foreground service, wake lock, boot receiver, and bundled official ARM64 OpenAI tunnel client. The host is a separate package so the diagnostic app is preserved.
+
+The `host-apk.yml` workflow builds the host, verifies the release archive checksum, and performs one bounded installation and readiness test using the existing VMOS and OpenAI tunnel secrets. It does not keep an Actions runner alive for hosting. Existing tunnel clients should be stopped before the native host begins using the same tunnel ID. The debug build is for development only; Android debug signatures generated on different runners are not interchangeable. Use a dedicated protected release signing key before permanent deployment and updates.
+
+The Linux ARM64 tunnel executable has been verified in Android shell context; execution in the app sandbox and successful connection to the control plane are separate tests. Android vendor background policy, reboot behavior, and VMOS subscription expiry remain separate availability constraints.
+
+The host's visible notification is intentional. Use Stop private MCP in the app to stop the service and disable boot start. No ADB port or unauthenticated MCP URL is exposed externally by this project.
