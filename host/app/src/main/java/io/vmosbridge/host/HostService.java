@@ -17,6 +17,7 @@ public final class HostService extends Service {
     private final AtomicBoolean running=new AtomicBoolean(false);
     private volatile Process tunnel;
     private volatile McpServer mcp;
+    private volatile OpenAiProxy proxy;
     private Thread thread;
     private PowerManager.WakeLock wake;
     private volatile String lastStatus="STARTING";
@@ -81,6 +82,7 @@ public final class HostService extends Service {
                 status("NATIVE_BINARY_IN_APP_PASS");
                 stage="TUNNEL";
                 int healthPort;try(ServerSocket sock=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){healthPort=sock.getLocalPort();}
+                proxy=new OpenAiProxy();
                 ProcessBuilder pb=new ProcessBuilder(bin.getAbsolutePath(),"run","--health.listen-addr","127.0.0.1:"+healthPort);
                 pb.directory(getFilesDir());pb.redirectErrorStream(true);
                 var env=pb.environment();
@@ -90,13 +92,16 @@ public final class HostService extends Service {
                 env.put("CONTROL_PLANE_API_KEY",cfg.getString("api_key"));
                 env.put("CONTROL_PLANE_TUNNEL_ID",cfg.getString("tunnel_id"));
                 env.put("MCP_SERVER_URL",mcp.url());
+                env.put("CONTROL_PLANE_HTTP_PROXY",proxy.url());
                 tunnel=pb.start();drain(tunnel,true);
                 status("TUNNEL_PROCESS_STARTED");
                 boolean ready=false;long began=SystemClock.elapsedRealtime();
                 while(running.get()&&tunnel.isAlive()){
-                    if(!ready&&ready(healthPort)){ready=true;delay=2;status("NATIVE_TUNNEL_READY");}
-                    if(!ready&&SystemClock.elapsedRealtime()-began>90000)throw new IOException("Tunnel readiness timeout");
-                    if(ready)getSharedPreferences("host",0).edit().putLong("status_time",System.currentTimeMillis()).apply();
+                    boolean healthy=ready(healthPort)&&controlPlaneHealthy(healthPort);
+                    if(healthy&&!ready){ready=true;delay=2;status("NATIVE_TUNNEL_READY");}
+                    if(!healthy&&ready){ready=false;began=SystemClock.elapsedRealtime();status("TUNNEL_NETWORK_RETRY");}
+                    if(!healthy&&SystemClock.elapsedRealtime()-began>90000)throw new IOException("Tunnel readiness timeout");
+                    if(healthy)getSharedPreferences("host",0).edit().putLong("status_time",System.currentTimeMillis()).apply();
                     Thread.sleep(2500);
                 }
                 if(running.get())status("TUNNEL_PROCESS_EXITED");
@@ -131,6 +136,17 @@ public final class HostService extends Service {
         if(lower.contains("tunnel readiness"))return "TUNNEL_NOT_READY";
         StackTraceElement[] st=e.getStackTrace();return e.getClass().getSimpleName()+(st.length>0?" at "+st[0].getClassName()+"."+st[0].getMethodName()+":"+st[0].getLineNumber():"");
     }
+    private boolean controlPlaneHealthy(int port){
+        try{
+            HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/health/control-plane").openConnection(Proxy.NO_PROXY);
+            c.setConnectTimeout(1000);c.setReadTimeout(1500);
+            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] b=new byte[2048];int n;while((n=in.read(b))!=-1){if(out.size()+n>65536)return false;out.write(b,0,n);}
+                JSONObject j=new JSONObject(out.toString("UTF-8"));
+                return "ok".equals(j.optString("status"))&&!"backoff".equals(j.optString("state"));
+            }finally{c.disconnect();}
+        }catch(Exception e){return false;}
+    }
     private boolean ready(int port){try{HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/readyz").openConnection(Proxy.NO_PROXY);c.setConnectTimeout(1000);c.setReadTimeout(1000);try{return c.getResponseCode()==200;}finally{c.disconnect();}}catch(Exception e){return false;}}
     private Thread drain(Process p,boolean classify){
         Thread t=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))){String line;boolean dns=false,tls=false,auth=false;while((line=r.readLine())!=null){if(!classify)continue;String lower=line.toLowerCase(java.util.Locale.ROOT);
@@ -139,7 +155,7 @@ public final class HostService extends Service {
             if(!auth&&(lower.contains("unauthorized")||lower.contains("status=401")||lower.contains("status=403"))){auth=true;Log.i(TAG,"TUNNEL_AUTH_ERROR");}
         }}catch(IOException ignored){}},"vmos-tunnel-drain");t.setDaemon(true);t.start();return t;
     }
-    private synchronized void cleanup(){Process p=tunnel;tunnel=null;if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS))p.destroyForcibly();}catch(InterruptedException e){p.destroyForcibly();}}McpServer m=mcp;mcp=null;if(m!=null)m.stop();}
+    private synchronized void cleanup(){Process p=tunnel;tunnel=null;if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS))p.destroyForcibly();}catch(InterruptedException e){p.destroyForcibly();}}McpServer m=mcp;mcp=null;if(m!=null)m.stop();OpenAiProxy x=proxy;proxy=null;if(x!=null)x.close();}
     @Override public void onDestroy(){running.set(false);if(thread!=null)thread.interrupt();cleanup();if(wake!=null&&wake.isHeld())wake.release();super.onDestroy();}
     @Override public IBinder onBind(Intent i){return null;}
 }
