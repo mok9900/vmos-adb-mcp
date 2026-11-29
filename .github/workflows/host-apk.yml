@@ -1,0 +1,92 @@
+name: Native VMOS host build and private tunnel test
+on:
+  push:
+    branches: [main]
+    paths: ['host/**', '.github/workflows/host-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vmos-native-apk
+  cancel-in-progress: false
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Verify and bundle official ARM64 tunnel client
+        run: |
+          set -euo pipefail
+          tag=v0.0.21
+          archive="tunnel-client-$tag-linux-arm64.zip"
+          base="https://github.com/openai/tunnel-client/releases/download/$tag"
+          mkdir -p "$RUNNER_TEMP/host-tunnel"
+          cd "$RUNNER_TEMP/host-tunnel"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep -F "$archive" SHA256SUMS.txt | sha256sum --check --strict
+          unzip -q "$archive"
+          binary="$(find . -type f -name tunnel-client -print -quit)"
+          test -n "$binary"
+          target="$GITHUB_WORKSPACE/host/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$target"
+          install -m 0755 "$binary" "$target/libtunnel_client.so"
+      - name: Compile standalone native APK
+        run: gradle -p host :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-native-host-debug
+          path: host/app/build/outputs/apk/debug/app-debug.apk
+      - name: Install and start app, provision existing private tunnel credentials
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+          OPENAI_TUNNEL_ID: ${{ secrets.OPENAI_TUNNEL_ID }}
+          CONTROL_PLANE_API_KEY: ${{ secrets.OPENAI_TUNNEL_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$OPENAI_TUNNEL_ID" && test -n "$CONTROL_PLANE_API_KEY"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass
+          adb start-server >/dev/null
+          env -u OPENAI_TUNNEL_ID -u CONTROL_PLANE_API_KEY bash bridge.sh &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
+          for i in {1..25}; do
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          adb -s localhost:54231 install -r host/app/build/outputs/apk/debug/app-debug.apk
+          adb -s localhost:54231 shell am force-stop io.vmosbridge.host
+          python - <<'PY'
+          import json, os, subprocess
+          data=json.dumps({"tunnel_id":os.environ["OPENAI_TUNNEL_ID"],"api_key":os.environ["CONTROL_PLANE_API_KEY"]}).encode()
+          subprocess.run(["adb","-s","localhost:54231","shell","-T","run-as io.vmosbridge.host sh -c 'umask 077; mkdir -p files; cat > files/bootstrap.json'"],input=data,check=True,stdout=subprocess.DEVNULL)
+          PY
+          unset OPENAI_TUNNEL_ID CONTROL_PLANE_API_KEY
+          adb -s localhost:54231 shell am start -W -n io.vmosbridge.host/.MainActivity
+          echo 'Host app launched; checking local and remote readiness without displaying secrets'
+          for i in {1..30}; do
+            logs="$(adb -s localhost:54231 logcat -d -s VmosHost:I)"
+            if grep -q 'NATIVE_TUNNEL_READY' <<< "$logs"; then
+              grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|NATIVE_TUNNEL_READY' <<< "$logs" | tail -15
+              echo 'HOST_NATIVE_TUNNEL_READY'
+              exit 0
+            fi
+            if grep -q 'CONFIG_FAILED_' <<< "$logs"; then break; fi
+            sleep 4
+          done
+          grep -E 'CONFIG_ENCRYPTED|CONFIG_FAILED_|LOCAL_ADB_READY|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|TUNNEL_DNS_ERROR|TUNNEL_TLS_ERROR|TUNNEL_AUTH_ERROR|TUNNEL_PROCESS_EXITED|HOST_RETRY_' <<< "$logs" | tail -25 || true
+          echo 'Native host readiness not yet verified'
+          exit 1
