@@ -19,29 +19,32 @@ public final class HostService extends Service {
     private volatile McpServer mcp;
     private Thread thread;
     private PowerManager.WakeLock wake;
-    private volatile String lastStatus="Starting native MCP";
+    private volatile String lastStatus="STARTING";
 
     @Override public void onCreate(){
         super.onCreate();
         NotificationManager manager=getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("mcp_host","Private MCP connection",NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel("mcp_host","MCP 연결 상태",NotificationManager.IMPORTANCE_LOW));
         PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
         wake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"VMOS:MCPHost");wake.setReferenceCounted(false);
     }
     @Override public int onStartCommand(Intent i,int f,int id){
         startForeground(41,notification(lastStatus));
         if(running.compareAndSet(false,true)){
+            status("STARTING");
             wake.acquire();
             thread=new Thread(this::loop,"vmos-mcp-supervisor");thread.start();
         }
+        else status(lastStatus);
         return START_STICKY;
     }
     private Notification notification(String message){
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this,"mcp_host").setContentTitle("VMOS MCP Host").setContentText(message).setSmallIcon(android.R.drawable.stat_sys_upload).setOngoing(true).setContentIntent(pi).build();
+        return new Notification.Builder(this,"mcp_host").setContentTitle("VMOS MCP 호스트").setContentText(HostStatus.title(message,true)).setStyle(new Notification.BigTextStyle().bigText(HostStatus.guide(message,true))).setSmallIcon(android.R.drawable.stat_sys_upload).setOngoing(true).setContentIntent(pi).build();
     }
     private void status(String value){
         lastStatus=value;
+        getSharedPreferences("host",0).edit().putString("status",value).putLong("status_time",System.currentTimeMillis()).apply();
         Log.i(TAG,value);
         getSystemService(NotificationManager.class).notify(41,notification(value));
     }
@@ -93,6 +96,7 @@ public final class HostService extends Service {
                 while(running.get()&&tunnel.isAlive()){
                     if(!ready&&ready(healthPort)){ready=true;delay=2;status("NATIVE_TUNNEL_READY");}
                     if(!ready&&SystemClock.elapsedRealtime()-began>90000)throw new IOException("Tunnel readiness timeout");
+                    if(ready)getSharedPreferences("host",0).edit().putLong("status_time",System.currentTimeMillis()).apply();
                     Thread.sleep(2500);
                 }
                 if(running.get())status("TUNNEL_PROCESS_EXITED");
