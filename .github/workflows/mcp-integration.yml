@@ -1,0 +1,97 @@
+name: VMOS MCP integration
+on:
+  push:
+    branches: [main]
+    paths:
+      - server.py
+      - .github/workflows/mcp-integration.yml
+  workflow_dispatch:
+    inputs:
+      open_tunnel:
+        description: Open private OpenAI tunnel for a bounded integration test
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: vmos-mcp-integration
+  cancel-in-progress: false
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb sshpass unzip
+          python -m venv .venv
+          .venv/bin/pip install 'mcp>=1.20,<2'
+          .venv/bin/python -m py_compile server.py
+      - name: Connect and verify MCP
+        env:
+          VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+          VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+          OPENAI_TUNNEL_ID: ${{ secrets.OPENAI_TUNNEL_ID }}
+          CONTROL_PLANE_API_KEY: ${{ secrets.OPENAI_TUNNEL_API_KEY }}
+          OPEN_TUNNEL: ${{ inputs.open_tunnel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VMOS_SSH_HOST" && test -n "$VMOS_SSH_PASSWORD"
+          export SSHPASS="$VMOS_SSH_PASSWORD"
+          sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o NumberOfPasswordPrompts=1 -p 1824 -L 127.0.0.1:54231:localhost:1 -N "s@$VMOS_SSH_HOST" &
+          ssh_pid=$!
+          trap 'adb disconnect localhost:54231 >/dev/null 2>&1 || true; adb kill-server >/dev/null 2>&1 || true; kill "$ssh_pid" 2>/dev/null || true' EXIT
+          unset SSHPASS VMOS_SSH_PASSWORD VMOS_SSH_HOST
+          adb start-server >/dev/null
+          for i in {1..15}; do
+            kill -0 "$ssh_pid" 2>/dev/null || exit 1
+            timeout 5 adb connect localhost:54231 >/dev/null 2>&1 || true
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then break; fi
+            sleep 1
+          done
+          test "$(adb -s localhost:54231 get-state)" = device
+          .venv/bin/python - <<'PY'
+          import asyncio, os, sys
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+          async def main():
+              env = {k: v for k, v in os.environ.items() if k not in {"CONTROL_PLANE_API_KEY", "OPENAI_TUNNEL_ID"}}
+              async with stdio_client(StdioServerParameters(command=sys.executable, args=["server.py"], env=env)) as (r,w):
+                  async with ClientSession(r,w) as session:
+                      await session.initialize()
+                      tools = await session.list_tools()
+                      names = {t.name for t in tools.tools}
+                      assert {"device_info", "screenshot", "tap", "swipe", "ui_dump", "launch_app"} <= names
+                      print(f"MCP discovery passed: {len(names)} tools")
+                      for name, args in [("device_info", {}), ("screenshot", {})]:
+                          result = await session.call_tool(name, args)
+                          assert not result.isError, f"{name} failed"
+                          if name == "screenshot":
+                              assert any(c.type == "image" for c in result.content)
+                          print(f"{name}: PASS (private output omitted)")
+          asyncio.run(main())
+          PY
+          if [ "$OPEN_TUNNEL" != true ]; then exit 0; fi
+          test -n "$OPENAI_TUNNEL_ID" && test -n "$CONTROL_PLANE_API_KEY" || { echo "::error::Missing private tunnel secrets"; exit 1; }
+          tag=v0.0.21
+          archive="tunnel-client-$tag-linux-amd64.zip"
+          base="https://github.com/openai/tunnel-client/releases/download/$tag"
+          mkdir -p "$RUNNER_TEMP/vmos-tunnel"
+          cd "$RUNNER_TEMP/vmos-tunnel"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep -F "$archive" SHA256SUMS.txt | sha256sum --check --strict
+          unzip -q "$archive"
+          client="$(find "$PWD" -type f -name tunnel-client -print -quit)"
+          test -n "$client"
+          chmod +x "$client"
+          cd "$GITHUB_WORKSPACE"
+          "$client" init --sample sample_mcp_stdio_local --profile vmos-adb --tunnel-id "$OPENAI_TUNNEL_ID" --mcp-command "$GITHUB_WORKSPACE/.venv/bin/python $GITHUB_WORKSPACE/server.py"
+          "$client" doctor --profile vmos-adb --explain
+          echo "Starting bounded 15-minute private tunnel test"
+          code=0
+          timeout --signal=INT 15m "$client" run --profile vmos-adb || code=$?
+          test "$code" = 0 || test "$code" = 124
