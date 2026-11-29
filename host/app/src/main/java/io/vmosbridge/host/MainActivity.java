@@ -1,6 +1,7 @@
 package io.vmosbridge.host;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,7 +20,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final int INK=0xff172338, MUTED=0xff52647a, BLUE=0xff1759c2, BG=0xffeff3f8;
-    private LinearLayout root, advanced;
+    private LinearLayout root;
     private TextView badge, guide, details, configState;
     private Button startButton, stopButton, settingsButton;
     private SharedPreferences prefs;
@@ -50,24 +51,36 @@ public final class MainActivity extends Activity {
         label(help,"사용 방법",18,INK,true);
         label(help,"① 연결 정보가 저장되어 있다면 연결 시작을 누르세요.\n② 연결 상태가 준비 완료로 바뀌면 ChatGPT에서 VMOS 플러그인을 사용하세요.\n③ 연결이 끊기면 자동으로 재시도합니다. 앱 화면을 닫아도 서비스는 실행될 수 있습니다.",14,INK,false);
         configState=label(help,"",13,MUTED,false);
-        settingsButton=button(help,"고급 설정 열기",false,()->{
-            boolean open=advanced.getVisibility()!=View.VISIBLE;advanced.setVisibility(open?View.VISIBLE:View.GONE);
-            settingsButton.setText(open?"고급 설정 닫기":"고급 설정 열기");
-        });
-        advanced=card(root);advanced.setVisibility(View.GONE);
-        label(advanced,"연결 정보 설정",18,INK,true);
-        label(advanced,"기존 정보가 정상이라면 다시 입력할 필요가 없습니다. 키를 변경할 때만 사용하세요.",14,MUTED,false);
-        EditText id=new EditText(this);id.setSingleLine(true);id.setHint("OpenAI 터널 ID");id.setTextSize(15);advanced.addView(id);
-        EditText key=new EditText(this);key.setSingleLine(true);key.setHint("터널 실행용 API 키");key.setTextSize(15);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);advanced.addView(key);
-        button(advanced,"저장하고 연결 시작",true,()->{
-            try{
-                Config.store(this,new JSONObject().put("tunnel_id",id.getText().toString().trim()).put("api_key",key.getText().toString().trim()));
-                key.setText("");id.setText("");advanced.setVisibility(View.GONE);settingsButton.setText("고급 설정 열기");
-                restart();
-            }catch(Exception e){Toast.makeText(this,"저장 실패: 터널 ID와 API 키를 확인하세요.",Toast.LENGTH_LONG).show();}
-        });
+        settingsButton=button(help,"고급 설정 열기",false,this::openSettings);
         setContentView(scroll);root.requestFocus();refresh();
         if(new File(getFilesDir(),"bootstrap.json").exists())start();
+    }
+    private void openSettings(){
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(dp(20),dp(12),dp(20),dp(12));
+        form.setFocusableInTouchMode(true);scroll.addView(form);
+        label(form,"기존 연결 정보가 저장되어 있다면 다시 입력하지 않아도 됩니다. 변경할 때만 두 항목을 입력하세요.",14,MUTED,false);
+        label(form,"OpenAI 터널 ID",14,INK,true);
+        EditText id=new EditText(this);id.setSingleLine(true);id.setHint("tunnel_…");id.setTextSize(15);form.addView(id);
+        label(form,"터널 실행용 API 키",14,INK,true);
+        EditText key=new EditText(this);key.setSingleLine(true);key.setHint("API 키 입력");key.setTextSize(15);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);form.addView(key);
+        TextView error=label(form,"",13,0xffad4c12,false);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("고급 설정").setView(scroll).setNegativeButton("닫기",null).setPositiveButton("저장하고 연결",null).create();
+        dialog.setOnShowListener(v->{
+            form.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+                try{
+                    if(id.getText().toString().trim().isEmpty()||key.getText().toString().trim().isEmpty()){
+                        error.setText("터널 ID와 API 키를 모두 입력하세요. 기존 설정을 유지하려면 닫기를 누르세요.");return;
+                    }
+                    Config.store(this,new JSONObject().put("tunnel_id",id.getText().toString().trim()).put("api_key",key.getText().toString().trim()));
+                    key.setText("");id.setText("");dialog.dismiss();restart();
+                }catch(Exception e){error.setText("저장 실패: 터널 ID와 API 키를 확인하세요.");}
+            });
+        });
+        dialog.show();
+        android.util.Log.i("VmosHost","SETTINGS_DIALOG_OPEN");
     }
     @Override protected void onResume(){super.onResume();timer.removeCallbacks(refreshTask);timer.post(refreshTask);}
     @Override protected void onPause(){timer.removeCallbacks(refreshTask);super.onPause();}

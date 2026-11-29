@@ -89,7 +89,9 @@ jobs:
           unset OPENAI_TUNNEL_ID CONTROL_PLANE_API_KEY
           adb -s localhost:54231 logcat -c
           adb -s localhost:54231 shell am start -W -n io.vmosbridge.host/.MainActivity
-          echo 'Host app launched; checking local and remote readiness without displaying secrets'
+          echo 'Host app launched; testing Korean settings dialog'
+          python host/ui_smoke.py
+          echo 'Checking local and remote readiness without displaying secrets'
           for i in {1..30}; do
             logs="$(adb -s localhost:54231 logcat -d -s VmosHost:I)"
             if grep -q 'NATIVE_TUNNEL_READY' <<< "$logs"; then
