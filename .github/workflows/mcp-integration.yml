@@ -42,6 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$VMOS_SSH_HOST" && test -n "$VMOS_SSH_PASSWORD"
+          adb start-server >/dev/null
           env -u CONTROL_PLANE_API_KEY -u OPENAI_TUNNEL_ID bash bridge.sh &
           bridge_pid=$!
           trap 'kill "$bridge_pid" 2>/dev/null || true; wait "$bridge_pid" 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true' EXIT
