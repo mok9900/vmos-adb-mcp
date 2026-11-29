@@ -117,6 +117,39 @@ final class LocalAdb extends AbsAdbConnectionManager {
             throw new IOException("ADB shell completion marker missing");
         } finally {try{disconnect();}catch(IOException ignored){}}
     }
+    // Classic ADB sync protocol. Paths are generated and validated by TransferStore.
+    synchronized void sendFile(File source,String destination)throws Exception{
+        try{disconnect();}catch(IOException ignored){}
+        if(!connect("127.0.0.1",5555))throw new IOException("ADB sync connect failed");
+        try(var stream=openStream("sync:");InputStream in=new FileInputStream(source)){
+            packet(stream,"SEND",(destination+",33152").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)packet(stream,"DATA",java.util.Arrays.copyOf(b,n));
+            header(stream,"DONE",(int)(System.currentTimeMillis()/1000));
+            byte[] h=readExact(stream,8);
+            if(!tag(h,"OKAY"))throw new IOException("ADB sync upload rejected");
+        }finally{try{disconnect();}catch(IOException ignored){}}
+    }
+    synchronized void receiveFile(String source,File target,long max)throws Exception{
+        try{disconnect();}catch(IOException ignored){}
+        if(!connect("127.0.0.1",5555))throw new IOException("ADB sync connect failed");
+        try(var stream=openStream("sync:");OutputStream out=new FileOutputStream(target)){
+            packet(stream,"RECV",source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            long total=0;
+            while(true){byte[] h=readExact(stream,8);int n=java.nio.ByteBuffer.wrap(h,4,4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+                if(tag(h,"DONE"))break;
+                if(!tag(h,"DATA")||n<0||n>65536||total+n>max)throw new IOException("ADB sync download rejected");
+                out.write(readExact(stream,n));total+=n;
+            }
+        }finally{try{disconnect();}catch(IOException ignored){}}
+    }
+    private static byte[] readExact(io.github.muntashirakon.adb.AdbStream s,int n)throws IOException{
+        byte[] b=new byte[n];int off=0;while(off<n){int k=s.read(b,off,n-off);if(k<=0)throw new EOFException("ADB sync incomplete");off+=k;}return b;
+    }
+    private static boolean tag(byte[] h,String id){return new String(h,0,4,java.nio.charset.StandardCharsets.US_ASCII).equals(id);}
+    private static void header(io.github.muntashirakon.adb.AdbStream s,String id,int n)throws IOException{
+        byte[] b=java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).put(id.getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(n).array();s.write(b,0,b.length);
+    }
+    private static void packet(io.github.muntashirakon.adb.AdbStream s,String id,byte[] b)throws IOException{header(s,id,b.length);if(b.length>0)s.write(b,0,b.length);}
     private static int find(byte[] data,byte[] needle,int from){
         for(int i=from;i<=data.length-needle.length;i++){int j=0;while(j<needle.length&&data[i+j]==needle[j])j++;if(j==needle.length)return i;}return -1;
     }

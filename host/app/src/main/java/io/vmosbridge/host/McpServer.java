@@ -15,6 +15,7 @@ final class McpServer extends NanoHTTPD {
     private final String path;
     private final int adbPort;
     private final Object lock=new Object();
+    private static final String IME="io.vmosbridge.host/.HostIme";
 
     McpServer(Context context,int adbPort)throws IOException {
         super("127.0.0.1",0);
@@ -47,7 +48,7 @@ final class McpServer extends NanoHTTPD {
                     case "initialize":
                         String ver=p.optString("protocolVersion","2025-03-26");
                         if(!Set.of("2025-03-26","2025-06-18","2025-11-25").contains(ver))ver="2025-06-18";
-                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.2.0"));break;
+                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.3.0"));break;
                     case "ping":result=new JSONObject();break;
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
                     case "tools/call":
@@ -62,7 +63,7 @@ final class McpServer extends NanoHTTPD {
     private Response json(JSONObject obj){Response r=newFixedLengthResponse(Response.Status.OK,"application/json",obj.toString());r.addHeader("Cache-Control","no-store");return r;}
     private static JSONObject tool(String name,String description,String... props)throws JSONException{
         JSONObject schema=new JSONObject().put("type","object").put("additionalProperties",false), properties=new JSONObject();JSONArray required=new JSONArray();
-        for(int i=0;i<props.length;i+=2){properties.put(props[i],new JSONObject().put("type",props[i+1]));required.put(props[i]);}
+        for(int i=0;i<props.length;i+=2){properties.put(props[i],new JSONObject().put("type",props[i+1]));if(!Set.of("duration_ms","offset","length").contains(props[i]))required.put(props[i]);}
         schema.put("properties",properties).put("required",required);
         return new JSONObject().put("name",name).put("description",description).put("inputSchema",schema);
     }
@@ -72,12 +73,21 @@ final class McpServer extends NanoHTTPD {
             .put(tool("screenshot","Capture the current authorized Android screen."))
             .put(tool("tap","Tap screen coordinates.","x","integer","y","integer"))
             .put(tool("swipe","Swipe screen coordinates with duration in ms.","x1","integer","y1","integer","x2","integer","y2","integer","duration_ms","integer"))
-            .put(tool("input_text","Type printable ASCII text into the focused field.","value","string"))
+            .put(tool("input_text","Type ASCII or Unicode (Korean) into a focused field; Unicode requires the MCP keyboard.","value","string"))
             .put(tool("navigation","Send HOME, BACK, ENTER, APP_SWITCH or ESCAPE.","key","string"))
             .put(tool("list_apps","List third-party app package names."))
             .put(tool("launch_app","Launch an installed app by package name.","package","string"))
             .put(tool("ui_dump","Read current Android UI hierarchy."))
-            .put(tool("reconnect","Check or reconnect the internal ADB session."));
+            .put(tool("reconnect","Check or reconnect the internal ADB session."))
+            .put(tool("keyboard_status","Inspect current keyboard selection."))
+            .put(tool("keyboard_select","Enable MCP keyboard or restore previous keyboard, only with user approval.","mode","string","confirm","boolean"))
+            .put(tool("list_files","List private transfer staging files."))
+            .put(tool("push_file","Upload base64 chunk up to 96 KiB, sequential offset, no overwrite.","name","string","data_b64","string","offset","integer"))
+            .put(tool("pull_file","Read base64 chunk from staged file.","name","string","offset","integer","length","integer"))
+            .put(tool("file_sha256","Read staged file SHA-256.","name","string"))
+            .put(tool("publish_file","Copy a staged file to Download/VMOS-MCP without overwriting.","name","string"))
+            .put(tool("import_file","Copy a file from Download/VMOS-MCP into staging.","name","string"))
+            .put(tool("install_apk","Install a user-approved staged APK after SHA-256 verification.","name","string","sha256","string","confirm","boolean"));
     }
     private JSONObject call(String name,JSONObject a)throws Exception{
         synchronized(lock){
@@ -95,11 +105,26 @@ final class McpServer extends NanoHTTPD {
                 }
                 case "tap":return text(run(adb,"input tap "+coord(a,"x")+" "+coord(a,"y")));
                 case "swipe":{int d=a.optInt("duration_ms",350);if(d<50||d>5000)throw new IllegalArgumentException();return text(run(adb,"input swipe "+coord(a,"x1")+" "+coord(a,"y1")+" "+coord(a,"x2")+" "+coord(a,"y2")+" "+d));}
-                case "input_text":{String v=a.getString("value");if(v.length()>300||!v.matches("[ -~]+")||v.contains("%s"))throw new IllegalArgumentException();return text(run(adb,"input text "+quote(v.replace(" ","%s"))));}
+                case "input_text":{String v=a.getString("value");if(v.isEmpty()||v.length()>300||v.chars().anyMatch(c->c<32))throw new IllegalArgumentException();if(v.matches("[ -~]+")&&!v.contains("%s"))return text(run(adb,"input text "+quote(v.replace(" ","%s"))));HostIme.commit(v);return text("OK");}
                 case "navigation":{String k=a.getString("key");if(!Set.of("HOME","BACK","ENTER","APP_SWITCH","ESCAPE").contains(k))throw new IllegalArgumentException();return text(run(adb,"input keyevent KEYCODE_"+k));}
                 case "list_apps":return text(shell(adb,"pm list packages -3",262144));
                 case "launch_app":{String p=a.getString("package");if(!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IllegalArgumentException();return text(run(adb,"monkey -p "+quote(p)+" -c android.intent.category.LAUNCHER 1"));}
                 case "ui_dump":return text(shell(adb,"uiautomator dump /data/local/tmp/vmos_host_ui.xml >/dev/null && cat /data/local/tmp/vmos_host_ui.xml; rm -f /data/local/tmp/vmos_host_ui.xml",262144));
+                case "keyboard_status":return text(new JSONObject().put("selected",shell(adb,"settings get secure default_input_method",4096)).put("mcp_keyboard",IME).toString());
+                case "keyboard_select":{
+                    if(!a.optBoolean("confirm"))throw new IllegalArgumentException("Confirmation required");
+                    var prefs=context.getSharedPreferences("host",0);String mode=a.getString("mode");
+                    if(mode.equals("enable")){String old=shell(adb,"settings get secure default_input_method",4096);if(!old.equals(IME))prefs.edit().putString("previous_ime",old).apply();run(adb,"ime enable "+quote(IME));return text(run(adb,"ime set "+quote(IME)));}
+                    if(mode.equals("restore")){String old=prefs.getString("previous_ime","");if(!old.matches("[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+")||old.equals(IME))throw new IllegalStateException("No saved keyboard");return text(run(adb,"ime set "+quote(old)));}
+                    throw new IllegalArgumentException();
+                }
+                case "list_files":return text(new TransferStore(context).list().toString());
+                case "push_file":return text(new TransferStore(context).push(a.getString("name"),a.getString("data_b64"),a.optLong("offset",0)).toString());
+                case "pull_file":return text(new TransferStore(context).pull(a.getString("name"),a.optLong("offset",0),a.optInt("length",65536)).toString());
+                case "file_sha256":return text(new TransferStore(context).hash(a.getString("name")));
+                case "publish_file":return text(new TransferStore(context).publish(adb,a.getString("name")));
+                case "import_file":return text(new TransferStore(context).importFile(adb,a.getString("name")).toString());
+                case "install_apk":return text(new TransferStore(context).install(adb,a.getString("name"),a.getString("sha256"),a.optBoolean("confirm")));
                 default:throw new IllegalArgumentException();
             }
         }
