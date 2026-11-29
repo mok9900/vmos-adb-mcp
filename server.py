@@ -93,7 +93,7 @@ def input_text(value: str) -> str:
 def keyboard_status() -> dict:
     """Check whether the optional Unicode input keyboard is installed and active."""
     return {"selected": shell("settings", "get", "secure", "default_input_method"),
-            "installed": bool(shell("pm", "path", "com.android.adbkeyboard"))}
+            "installed": "package:" in shell("pm", "list", "packages", "com.android.adbkeyboard")}
 
 @mcp.tool()
 def reconnect() -> dict:
@@ -212,7 +212,12 @@ def install_apk(name: str, sha256: str, confirm: bool = False) -> str:
     with LOCK:
         if file_sha256(name) != sha256.lower():
             raise ValueError("APK hash mismatch")
-        return adb("shell", "pm install " + shlex.quote(path), timeout=120)
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory) / "approved.apk"
+            adb("pull", path, str(local), timeout=120)
+            if hashlib.sha256(local.read_bytes()).hexdigest() != sha256.lower():
+                raise RuntimeError("APK changed during transfer")
+            return adb("install", str(local), timeout=120)
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
