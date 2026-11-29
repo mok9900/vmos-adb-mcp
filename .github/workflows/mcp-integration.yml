@@ -46,7 +46,6 @@ jobs:
           bridge_pid=$!
           trap 'kill "$bridge_pid" 2>/dev/null || true; wait "$bridge_pid" 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true' EXIT
           unset VMOS_SSH_PASSWORD VMOS_SSH_HOST
-          adb start-server >/dev/null
           for i in {1..15}; do
             kill -0 "$bridge_pid" 2>/dev/null || exit 1
             timeout 5 adb connect localhost:54231 >/dev/null 2>&1 || true
