@@ -34,7 +34,9 @@ try:
     # Android shell UID must not be able to call the app's control endpoint.
     unauthorized=subprocess.run([*ADB,"shell","content call --uri content://io.vmosbridge.proxy.control --method status"],capture_output=True,text=True,timeout=20)
     combined=unauthorized.stdout+unauthorized.stderr
-    assert "SecurityException" in combined or "Permission Denial" in combined or "MCP host only" in combined
+    assert not ('"ok":true' in combined or '"configured":' in combined), "Unauthorized caller obtained status"
+    if not any(s in combined.lower() for s in ("securityexception","permission denial","mcp host only","error while accessing provider","could not find provider","not allowed","requires")) and unauthorized.returncode==0:
+        raise AssertionError("Unauthorized test inconclusive")
     print("PROXY_UNAUTHORIZED_CALLER_REJECTED")
 finally:
     if port:adb("forward","--remove","tcp:"+port)

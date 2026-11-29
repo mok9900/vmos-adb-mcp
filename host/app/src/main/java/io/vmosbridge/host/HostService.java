@@ -21,11 +21,13 @@ public final class HostService extends Service {
     private Thread thread;
     private PowerManager.WakeLock wake;
     private volatile String lastStatus="STARTING";
+    private volatile boolean reconnectRequested;
+    private volatile String networkDiagnostic="";
 
     @Override public void onCreate(){
         super.onCreate();
         NotificationManager manager=getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("mcp_host","MCP 연결 상태",NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel("mcp_host","기기 연결 상태",NotificationManager.IMPORTANCE_LOW));
         PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
         wake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"VMOS:MCPHost");wake.setReferenceCounted(false);
     }
@@ -36,27 +38,30 @@ public final class HostService extends Service {
             wake.acquire();
             thread=new Thread(this::loop,"vmos-mcp-supervisor");thread.start();
         }
+        else if(i!=null&&"RECONNECT".equals(i.getAction())){reconnectRequested=true;status("STARTING");}
         else status(lastStatus);
         return START_STICKY;
     }
     private Notification notification(String message){
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this,"mcp_host").setContentTitle("VMOS MCP 호스트").setContentText(HostStatus.title(message,true)).setStyle(new Notification.BigTextStyle().bigText(HostStatus.guide(message,true))).setSmallIcon(android.R.drawable.stat_sys_upload).setOngoing(true).setContentIntent(pi).build();
+        return new Notification.Builder(this,"mcp_host").setContentTitle("VMOS Connect").setContentText(HostStatus.title(message,true)).setStyle(new Notification.BigTextStyle().bigText(HostStatus.guide(message,true))).setSmallIcon(android.R.drawable.stat_sys_upload).setOngoing(true).setContentIntent(pi).build();
     }
     private void status(String value){
         lastStatus=value;
         getSharedPreferences("host",0).edit().putString("status",value).putLong("status_time",System.currentTimeMillis()).apply();
+        if(value.equals("NATIVE_TUNNEL_READY"))getSharedPreferences("host",0).edit().putLong("last_connected_at",System.currentTimeMillis()).putInt("retry_count",0).apply();
         Log.i(TAG,value);
         getSystemService(NotificationManager.class).notify(41,notification(value));
     }
     private void loop(){
-        JSONObject cfg;
-        try{cfg=Config.load(this);status("CONFIG_ENCRYPTED");}
-        catch(Exception e){status("CONFIG_FAILED_"+e.getClass().getSimpleName());getSharedPreferences("host",0).edit().putBoolean("enabled",false).apply();running.set(false);stopSelf();return;}
         long delay=2;
         while(running.get()){
-            String stage="ADB";
+            reconnectRequested=false;networkDiagnostic="";
+            String stage="CONFIG";
             try{
+                JSONObject cfg;
+                try{cfg=Config.load(this);status("CONFIG_ENCRYPTED");}catch(Exception e){status("CONFIG_FAILED_"+e.getClass().getSimpleName());getSharedPreferences("host",0).edit().putBoolean("enabled",false).apply();running.set(false);stopSelf();return;}
+                stage="ADB";
                 LocalAdb adb=LocalAdb.get(this);
                 if(!adb.isConnected()&&!adb.connectLocal(5555))throw new IOException("Local ADB failed");
                 String ident=new String(adb.readService("shell:id",4096),StandardCharsets.UTF_8);
@@ -97,19 +102,20 @@ public final class HostService extends Service {
                 tunnel=pb.start();drain(tunnel,true);
                 status("TUNNEL_PROCESS_STARTED");
                 boolean ready=false;long began=SystemClock.elapsedRealtime();
-                while(running.get()&&tunnel.isAlive()){
+                while(running.get()&&!reconnectRequested&&tunnel!=null&&tunnel.isAlive()){
                     boolean healthy=ready(healthPort)&&controlPlaneHealthy(healthPort);
                     if(healthy&&!ready){ready=true;delay=2;status("NATIVE_TUNNEL_READY");}
                     if(!healthy&&ready){ready=false;began=SystemClock.elapsedRealtime();status("TUNNEL_NETWORK_RETRY");}
+                    if(!healthy&&SystemClock.elapsedRealtime()-began>20000&&lastStatus.equals("TUNNEL_PROCESS_STARTED"))status("TUNNEL_NETWORK_RETRY");
                     if(!healthy&&SystemClock.elapsedRealtime()-began>90000)throw new IOException("Tunnel readiness timeout");
                     if(healthy)getSharedPreferences("host",0).edit().putLong("status_time",System.currentTimeMillis()).apply();
                     Thread.sleep(2500);
                 }
-                if(running.get())status("TUNNEL_PROCESS_EXITED");
+                if(running.get()&&!reconnectRequested)status("TUNNEL_PROCESS_EXITED");
             }catch(InterruptedException e){break;}
-            catch(Exception e){status("HOST_RETRY_"+stage+"_"+e.getClass().getSimpleName()); Log.i(TAG,"HOST_DIAGNOSTIC "+stage+" "+diagnostic(e)); try{LocalAdb.get(this).disconnect();}catch(Exception ignored){}}
+            catch(Exception e){status("HOST_RETRY_"+stage+"_"+e.getClass().getSimpleName()); String diag=stage+" "+diagnostic(e);getSharedPreferences("host",0).edit().putString("diagnostic",diag).putInt("retry_count",getSharedPreferences("host",0).getInt("retry_count",0)+1).apply();Log.i(TAG,"HOST_DIAGNOSTIC "+diag); try{LocalAdb.get(this).disconnect();}catch(Exception ignored){}}
             finally{cleanup();}
-            if(running.get())try{Thread.sleep(delay*1000);delay=Math.min(60,delay*2);}catch(InterruptedException e){break;}
+            if(running.get()&&!reconnectRequested)try{for(long t=0;t<delay*4&&running.get()&&!reconnectRequested;t++)Thread.sleep(250);delay=Math.min(60,delay*2);}catch(InterruptedException e){break;}
         }
         cleanup();
     }
@@ -151,9 +157,9 @@ public final class HostService extends Service {
     private boolean ready(int port){try{HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/readyz").openConnection(Proxy.NO_PROXY);c.setConnectTimeout(1000);c.setReadTimeout(1000);try{return c.getResponseCode()==200;}finally{c.disconnect();}}catch(Exception e){return false;}}
     private Thread drain(Process p,boolean classify){
         Thread t=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))){String line;boolean dns=false,tls=false,auth=false;while((line=r.readLine())!=null){if(!classify)continue;String lower=line.toLowerCase(java.util.Locale.ROOT);
-            if(!dns&&(lower.contains("no such host")||lower.contains("lookup")&&lower.contains("failed")||lower.contains("dns")&&lower.contains("error"))){dns=true;Log.i(TAG,"TUNNEL_DNS_ERROR");}
-            if(!tls&&(lower.contains("x509")||lower.contains("certificate signed by unknown authority"))){tls=true;Log.i(TAG,"TUNNEL_TLS_ERROR");}
-            if(!auth&&(lower.contains("unauthorized")||lower.contains("status=401")||lower.contains("status=403"))){auth=true;Log.i(TAG,"TUNNEL_AUTH_ERROR");}
+            if(!dns&&(lower.contains("no such host")||lower.contains("lookup")&&lower.contains("failed")||lower.contains("dns")&&lower.contains("error"))){dns=true;networkDiagnostic="DNS";getSharedPreferences("host",0).edit().putString("diagnostic","DNS").apply();Log.i(TAG,"TUNNEL_DNS_ERROR");}
+            if(!tls&&(lower.contains("x509")||lower.contains("certificate signed by unknown authority"))){tls=true;networkDiagnostic="TLS";getSharedPreferences("host",0).edit().putString("diagnostic","TLS").apply();Log.i(TAG,"TUNNEL_TLS_ERROR");}
+            if(!auth&&(lower.contains("unauthorized")||lower.contains("status=401")||lower.contains("status=403"))){auth=true;networkDiagnostic="AUTH";getSharedPreferences("host",0).edit().putString("diagnostic","AUTH").apply();Log.i(TAG,"TUNNEL_AUTH_ERROR");}
         }}catch(IOException ignored){}},"vmos-tunnel-drain");t.setDaemon(true);t.start();return t;
     }
     private synchronized void cleanup(){Process p=tunnel;tunnel=null;if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS))p.destroyForcibly();}catch(InterruptedException e){p.destroyForcibly();}}McpServer m=mcp;mcp=null;if(m!=null)m.stop();OpenAiProxy x=proxy;proxy=null;if(x!=null)x.close();}

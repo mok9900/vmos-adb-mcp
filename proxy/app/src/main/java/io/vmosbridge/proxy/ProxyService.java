@@ -29,7 +29,7 @@ public final class ProxyService extends VpnService {
  private void state(String code){getSharedPreferences("state",0).edit().putString("status",code).apply();getSystemService(NotificationManager.class).notify(71,note(code));android.util.Log.i("VmosProxy",code);}
  private Notification note(String s){
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("VMOS 프록시 관리자").setContentText(s).setContentIntent(open).setOngoing(true).build();
+  return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("VMOS Network").setContentText(s).setContentIntent(open).setOngoing(true).build();
  }
  @Override public void onCreate(){super.onCreate();instance=this;getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL,"프록시 연결",NotificationManager.IMPORTANCE_LOW));}
  @Override public int onStartCommand(Intent i,int flags,int id){
@@ -66,7 +66,7 @@ public final class ProxyService extends VpnService {
    tun=b.establish();if(tun==null)throw new IllegalStateException("VPN permission unavailable");
    if(cancelRun||destroyed)return;
    getSharedPreferences("state",0).edit().putString("active_apps",applied.toString()).apply();
-   active=true;state("VPN 적용 중 · 프록시 통신 별도 확인 필요");
+   active=true;state("프록시 적용 중");
    engineEntered=true;
    if(!cancelRun&&!destroyed){int rc=Tun2proxy.run("tun2proxy --tun-fd "+tun.getFd()+" --close-fd-on-drop false --proxy "+url+" --dns virtual --verbosity off --mtu 1500",(char)1500);terminal="프록시 엔진 종료 · 코드 "+rc;}
   }catch(Throwable e){terminal="연결 오류 · "+e.getClass().getSimpleName();}

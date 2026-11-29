@@ -12,32 +12,45 @@ import java.util.*;
 
 public final class MainActivity extends Activity {
  private EditText host,port,user,password;private Spinner type;
- private TextView state,count;
+ private TextView state,count,activeCount;
+ private Design design;
  private final Set<String> chosen=new HashSet<>();
  private String lastSavedApps="";
  private final Handler handler=new Handler(Looper.getMainLooper());
- private final Runnable refresh=new Runnable(){public void run(){update(state,getSharedPreferences("state",0).getString("status","연결 중지됨"));refreshSelection();update(count,"프록시 적용 대상: "+chosen.size()+"개");handler.postDelayed(this,1000);}};
+ private final Runnable refresh=new Runnable(){public void run(){refreshStatus();refreshSelection();update(count,"선택된 앱  "+chosen.size()+"개");handler.postDelayed(this,1000);}};
  @Override public void onCreate(Bundle b){
-  super.onCreate(b);getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-  ScrollView scroll=new ScrollView(this);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(28,28,28,40);l.setFocusableInTouchMode(true);scroll.addView(l);
-  label(l,"VMOS 프록시 관리자",26);state=label(l,"연결 중지됨",18);
-  label(l,"MCP 호스트는 항상 직접 연결됩니다. 선택한 앱만 프록시를 사용합니다.",15);
-  label(l,"보호 대상: VMOS MCP 호스트 · 진단 앱 · 프록시 관리자",14);
-  type=new Spinner(this);type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"SOCKS5","HTTP CONNECT"}));l.addView(type);
-  host=field(l,"프록시 주소 (IP 또는 도메인)",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-  port=field(l,"포트",InputType.TYPE_CLASS_NUMBER);
-  user=field(l,"사용자 이름 (선택)",InputType.TYPE_CLASS_TEXT);
-  password=field(l,"비밀번호 (선택)",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-  count=label(l,"프록시 적용 대상: 0개",16);
-  button(l,"프록시 정보 한 번에 입력",this::quickInput);
-  button(l,"프록시 적용 앱 선택",this::choose);
-  button(l,"설정 저장",()->save(false));
-  button(l,"저장하고 연결",()->save(true));
-  button(l,"연결 중지",()->ProxyService.request(this,false));
-  label(l,"임의의 프록시 업체에서 받은 서버 주소·포트·인증 정보를 입력하세요. 다른 VPN 앱이 연결되어 있다면 먼저 연결을 종료하세요. ChatGPT 플러그인에서도 앱별 적용을 변경할 수 있습니다. 변경 시 VPN이 재구성되어 연결이 잠시 끊길 수 있습니다.",14);
-  label(l,"HTTP CONNECT는 TCP만 지원합니다. UDP·IPv6 지원은 제한되며 실제 IP 및 DNS 경로는 연결 후 확인해야 합니다.",14);
-  setContentView(scroll);l.requestFocus();
+  super.onCreate(b);design=new Design(this);LinearLayout root=design.root();
+  design.text(root,"VMOS Network",27,Design.INK,true);
+  design.text(root,"앱별 네트워크 관리",14,Design.MUTED,false);
+  LinearLayout summary=design.card(root);
+  design.text(summary,"프록시 상태",13,Design.MUTED,true);
+  state=design.text(summary,"연결 중지됨",23,Design.INK,true);
+  activeCount=design.text(summary,"현재 적용  0개",13,Design.MUTED,false);
+  design.button(summary,"저장하고 연결",true,()->save(true));
+  design.button(summary,"연결 중지",false,()->ProxyService.request(this,false));
+  LinearLayout l=design.card(root);
+  design.text(l,"서버 설정",17,Design.INK,true);
+  design.text(l,"프록시 유형",13,Design.INK,true);
+  type=new Spinner(this);type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"SOCKS5","HTTP CONNECT"}));type.setMinimumHeight(design.dp(46));l.addView(type);
+  host=design.field(l,"서버 주소","IP 또는 도메인",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+  port=design.field(l,"포트","1080",InputType.TYPE_CLASS_NUMBER);
+  user=design.field(l,"사용자 이름 (선택)","사용자 이름",InputType.TYPE_CLASS_TEXT);
+  password=design.field(l,"비밀번호 (선택)","비밀번호",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  design.button(l,"프록시 정보 한 번에 입력",false,this::quickInput);
+  LinearLayout apps=design.card(root);
+  design.text(apps,"적용 앱",17,Design.INK,true);
+  count=design.text(apps,"선택된 앱  0개",15,Design.INK,true);
+  design.text(apps,"선택하지 않은 앱은 직접 연결됩니다. 기기 관리 앱은 보호 대상입니다.",13,Design.MUTED,false);
+  design.button(apps,"적용 앱 선택",false,this::choose);
+  design.button(apps,"설정 저장",false,()->save(false));
+  design.button(apps,"연결 도움말",false,()->new AlertDialog.Builder(this).setTitle("연결 도움말").setMessage("외부 프록시 서버 정보를 입력하고 적용 앱을 선택하세요. 최초 연결 시 Android VPN 승인이 필요합니다. 다른 VPN과 동시에 사용할 수 없습니다. 앱별 설정 변경 시 네트워크가 잠시 끊길 수 있습니다. HTTP CONNECT는 TCP용이며 UDP·IPv6 지원에 제한이 있습니다. VPN 적용 상태는 외부 IP 검증 결과와 다를 수 있습니다.").setPositiveButton("닫기",null).show());
   try{JSONObject c=Config.load(this);if(c!=null){type.setSelection(c.getString("type").equals("http")?1:0);host.setText(c.getString("host"));port.setText(""+c.getInt("port"));user.setText(c.optString("user"));password.setText(c.optString("password"));JSONArray a=c.getJSONArray("apps");lastSavedApps=a.toString();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception e){state.setText("저장 정보 읽기 실패");}
+ }
+ private void refreshStatus(){
+  var pref=getSharedPreferences("state",0);String s=pref.getString("status","연결 중지됨");boolean live=ProxyService.isRunning();int n=0;
+  try{if(live)n=new JSONArray(pref.getString("active_apps","[]")).length();}catch(Exception ignored){}
+  update(state,s);state.setTextColor(live?Design.GREEN:s.contains("오류")||s.contains("종료")?Design.AMBER:Design.INK);
+  update(activeCount,"현재 적용  "+n+"개"+(live?" · 외부 IP 확인 필요":""));
  }
  private void refreshSelection(){
   try{JSONObject c=Config.load(this);if(c==null)return;JSONArray a=c.getJSONArray("apps");String snapshot=a.toString();if(!snapshot.equals(lastSavedApps)){lastSavedApps=snapshot;chosen.clear();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception ignored){}
@@ -58,7 +71,7 @@ public final class MainActivity extends Activity {
   apps.sort(Comparator.comparing(a->pm.getApplicationLabel(a).toString(),String.CASE_INSENSITIVE_ORDER));
   String[] labels=new String[apps.size()];boolean[] checked=new boolean[apps.size()];
   for(int i=0;i<apps.size();i++){ApplicationInfo a=apps.get(i);labels[i]=pm.getApplicationLabel(a)+"\n"+a.packageName;checked[i]=chosen.contains(a.packageName);}
-  new AlertDialog.Builder(this).setTitle("프록시를 사용할 앱").setMultiChoiceItems(labels,checked,(d,i,v)->checked[i]=v).setNegativeButton("취소",null).setPositiveButton("적용",(d,w)->{chosen.clear();for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(apps.get(i).packageName);}).show();
+  new AlertDialog.Builder(this).setTitle("적용 앱 선택").setMultiChoiceItems(labels,checked,(d,i,v)->checked[i]=v).setNegativeButton("취소",null).setPositiveButton("적용",(d,w)->{chosen.clear();for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(apps.get(i).packageName);}).show();
  }
  private void save(boolean connect){
   try{JSONObject j=new JSONObject().put("type",type.getSelectedItemPosition()==0?"socks5":"http").put("host",host.getText().toString().trim()).put("port",Integer.parseInt(port.getText().toString().trim())).put("user",user.getText().toString()).put("password",password.getText().toString()).put("apps",new JSONArray(chosen));Config.save(this,j);

@@ -4,12 +4,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="io.vmosbridge.proxy.permission.CONTROL"/>
     <queries><package android:name="io.vmosbridge.proxy"/><provider android:authorities="io.vmosbridge.proxy.control"/></queries>
-    <application android:label="VMOS MCP 호스트" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
+    <application android:label="VMOS Connect" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
-        <service android:name=".HostIme" android:label="VMOS MCP 한글 입력" android:permission="android.permission.BIND_INPUT_METHOD" android:exported="true">
+        <service android:name=".HostIme" android:label="VMOS Connect 한글 입력" android:permission="android.permission.BIND_INPUT_METHOD" android:exported="true">
             <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/host_ime"/>
         </service>

@@ -21,6 +21,8 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private static final int INK=0xff172338, MUTED=0xff52647a, BLUE=0xff1759c2, BG=0xffeff3f8;
     private LinearLayout root;
+    private Design design;
+    private TextView phase, lastConnection;
     private TextView badge, guide, details, configState;
     private Button startButton, stopButton, settingsButton;
     private SharedPreferences prefs;
@@ -30,36 +32,41 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("host",0);
-        getWindow().setStatusBarColor(INK);
-        getWindow().setNavigationBarColor(BG);
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
-        root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(18),dp(18),dp(18),dp(24));root.setFocusableInTouchMode(true);scroll.addView(root);
-        label(root,"VMOS MCP 호스트",26,INK,true);
-        label(root,"이 클라우드폰을 ChatGPT에서 직접 제어합니다.",14,MUTED,false);
-        LinearLayout card=card(root);
-        label(card,"현재 연결 상태",14,MUTED,true);
-        badge=label(card,"상태 확인 중",21,INK,true);
-        guide=label(card,"잠시 후 연결 상태가 표시됩니다.",14,INK,false);
-        details=label(card,"",12,MUTED,false);
-        startButton=button(card,"연결 시작 / 다시 연결",true,()->start());
-        stopButton=button(card,"연결 중지",false,()->{
+        design=new Design(this);root=design.root();
+        design.text(root,"VMOS Connect",27,Design.INK,true);
+        design.text(root,"클라우드 기기 연결 관리",14,Design.MUTED,false);
+        LinearLayout overview=design.card(root);
+        design.text(overview,"연결 상태",13,Design.MUTED,true);
+        badge=design.text(overview,"상태 확인 중",24,Design.INK,true);
+        guide=design.text(overview,"연결 상태를 확인합니다.",14,Design.MUTED,false);
+        phase=design.text(overview,"",12,Design.MUTED,false);
+        lastConnection=design.text(overview,"",12,Design.MUTED,false);
+        startButton=design.button(overview,"연결",true,()->requestConnection(true));
+        stopButton=design.button(overview,"연결 중지",false,()->{
             prefs.edit().putBoolean("enabled",false).putString("status","STOPPED").apply();
             stopService(new Intent(this,HostService.class));refresh();
         });
-        LinearLayout help=card(root);
-        label(help,"사용 방법",18,INK,true);
-        label(help,"① 연결 정보가 저장되어 있다면 연결 시작을 누르세요.\n② 연결 상태가 준비 완료로 바뀌면 ChatGPT에서 VMOS 플러그인을 사용하세요.\n③ 연결이 끊기면 자동으로 재시도합니다. 앱 화면을 닫아도 서비스는 실행될 수 있습니다.",14,INK,false);
-        configState=label(help,"",13,MUTED,false);
-        settingsButton=button(help,"고급 설정 열기",false,this::openSettings);
-        button(help,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
-        label(help,"한글 입력: VMOS MCP 한글 입력기를 활성화하고 선택한 뒤 원하는 입력란을 터치하세요. 사용 후 기존 키보드로 전환할 수 있습니다.",13,MUTED,false);
-        button(help,"입력 테스트",false,()->{
-            EditText e=new EditText(this);e.setHint("여기에 테스트 문자를 입력하세요");e.setInputType(InputType.TYPE_CLASS_TEXT);e.setSingleLine(true);
+        LinearLayout settings=design.card(root);
+        design.text(settings,"연결 관리",17,Design.INK,true);
+        configState=design.text(settings,"",13,Design.MUTED,false);
+        settingsButton=design.button(settings,"연결 설정",false,this::openSettings);
+        design.button(settings,"기술 정보",false,this::openDiagnostics);
+        LinearLayout extras=design.card(root);
+        design.text(extras,"입력 및 기기",17,Design.INK,true);
+        design.button(extras,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
+        design.button(extras,"입력 테스트",false,()->{
+            EditText e=new EditText(this);e.setHint("테스트 문구 입력");e.setInputType(InputType.TYPE_CLASS_TEXT);e.setSingleLine(true);
             new AlertDialog.Builder(this).setTitle("입력 테스트").setView(e).setNegativeButton("닫기",null).show();
         });
-        setContentView(scroll);root.requestFocus();refresh();
-        if(new File(getFilesDir(),"bootstrap.json").exists()||(prefs.getBoolean("enabled",false)&&new File(getFilesDir(),"config.enc").isFile()))start();
+        design.text(root,"백그라운드 연결은 알림에서 확인할 수 있습니다.",12,Design.MUTED,false);
+        details=new TextView(this);
+        refresh();
+        if(new File(getFilesDir(),"bootstrap.json").exists()||(prefs.getBoolean("enabled",false)&&new File(getFilesDir(),"config.enc").isFile()))requestConnection(false);
+    }
+    private void openDiagnostics(){
+        String code=prefs.getString("status","STOPPED");
+        String last=prefs.getString("diagnostic","-");
+        new AlertDialog.Builder(this).setTitle("기술 정보").setMessage("서비스: OpenAI Tunnel / MCP\n상태 코드: "+code+"\n최근 진단: "+last+"\n재시도 횟수: "+prefs.getInt("retry_count",0)+"\n버전: "+"0.5.0"+"\n인증 정보는 표시하지 않습니다.").setPositiveButton("닫기",null).show();
     }
     private void openSettings(){
         ScrollView scroll=new ScrollView(this);
@@ -71,7 +78,7 @@ public final class MainActivity extends Activity {
         label(form,"터널 실행용 API 키",14,INK,true);
         EditText key=new EditText(this);key.setSingleLine(true);key.setHint("API 키 입력");key.setTextSize(15);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);form.addView(key);
         TextView error=label(form,"",13,0xffad4c12,false);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("고급 설정").setView(scroll).setNegativeButton("닫기",null).setPositiveButton("저장하고 연결",null).create();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("연결 설정").setView(scroll).setNegativeButton("닫기",null).setPositiveButton("저장하고 연결",null).create();
         dialog.setOnShowListener(v->{
             form.requestFocus();
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -81,7 +88,7 @@ public final class MainActivity extends Activity {
                         error.setText("터널 ID와 API 키를 모두 입력하세요. 기존 설정을 유지하려면 닫기를 누르세요.");return;
                     }
                     Config.store(this,new JSONObject().put("tunnel_id",id.getText().toString().trim()).put("api_key",key.getText().toString().trim()));
-                    key.setText("");id.setText("");dialog.dismiss();restart();
+                    key.setText("");id.setText("");dialog.dismiss();requestConnection(true);
                 }catch(Exception e){error.setText("저장 실패: 터널 ID와 API 키를 확인하세요.");}
             });
         });
@@ -102,14 +109,20 @@ public final class MainActivity extends Activity {
         if(!enabled&&!code.startsWith("CONFIG_FAILED"))code="STOPPED";
         long stamp=prefs.getLong("status_time",0);
         boolean stale=enabled&&stamp>0&&System.currentTimeMillis()-stamp>90000;
-        update(badge,HostStatus.title(code,configured));
-        badge.setTextColor(code.equals("NATIVE_TUNNEL_READY")&&!stale?0xff167344:code.startsWith("HOST_RETRY")||code.startsWith("CONFIG_FAILED")?0xffad4c12:INK);
-        update(guide,HostStatus.guide(code,configured)+(stale?"\n최근 상태 갱신이 없습니다. 연결 시작을 눌러 확인하세요.":""));
-        update(details,"진단 코드: "+code);
-        update(configState,configured?"연결 정보: 저장됨 · API 키는 표시하지 않습니다.":"연결 정보: 없음 · 고급 설정에서 등록하세요.");
+        update(badge,stale?"상태 확인 필요":HostStatus.title(code,configured));
+        badge.setTextColor(code.equals("NATIVE_TUNNEL_READY")&&!stale?Design.GREEN:stale||code.startsWith("HOST_RETRY")||code.startsWith("CONFIG_FAILED")?Design.AMBER:Design.INK);
+        update(guide,stale?"최근 연결 상태를 확인하지 못했습니다. 다시 연결을 눌러 주세요.":HostStatus.guide(code,configured));
+        update(phase,enabled?HostStatus.phase(code):"");
+        long last=prefs.getLong("last_connected_at",0);
+        update(lastConnection,last>0?"최근 연결  "+android.text.format.DateFormat.format("MM.dd HH:mm",last):"최근 연결 기록 없음");
+        update(configState,configured?"연결 정보 저장됨":"연결 설정이 필요합니다.");
+        update(startButton,enabled?"다시 연결":"연결");
         startButton.setEnabled(configured);stopButton.setEnabled(enabled);
     }
     private static void update(TextView v,String value){if(!value.contentEquals(v.getText()))v.setText(value);}
-    private void start(){prefs.edit().putBoolean("enabled",true).putString("status","STARTING").putLong("status_time",System.currentTimeMillis()).apply();startForegroundService(new Intent(this,HostService.class));refresh();}
-    private void restart(){stopService(new Intent(this,HostService.class));timer.postDelayed(this::start,600);}
+    private void requestConnection(boolean reconnect){
+        prefs.edit().putBoolean("enabled",true).apply();
+        startForegroundService(new Intent(this,HostService.class).setAction(reconnect?"RECONNECT":"ENSURE"));
+        refresh();
+    }
 }
