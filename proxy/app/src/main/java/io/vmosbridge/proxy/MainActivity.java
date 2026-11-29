@@ -14,8 +14,9 @@ public final class MainActivity extends Activity {
  private EditText host,port,user,password;private Spinner type;
  private TextView state,count;
  private final Set<String> chosen=new HashSet<>();
+ private String lastSavedApps="";
  private final Handler handler=new Handler(Looper.getMainLooper());
- private final Runnable refresh=new Runnable(){public void run(){update(state,getSharedPreferences("state",0).getString("status","연결 중지됨"));update(count,"프록시 적용 대상: "+chosen.size()+"개");handler.postDelayed(this,1000);}};
+ private final Runnable refresh=new Runnable(){public void run(){update(state,getSharedPreferences("state",0).getString("status","연결 중지됨"));refreshSelection();update(count,"프록시 적용 대상: "+chosen.size()+"개");handler.postDelayed(this,1000);}};
  @Override public void onCreate(Bundle b){
   super.onCreate(b);getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
   ScrollView scroll=new ScrollView(this);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(28,28,28,40);l.setFocusableInTouchMode(true);scroll.addView(l);
@@ -36,7 +37,10 @@ public final class MainActivity extends Activity {
   label(l,"임의의 프록시 업체에서 받은 서버 주소·포트·인증 정보를 입력하세요. 다른 VPN 앱이 연결되어 있다면 먼저 연결을 종료하세요. ChatGPT 플러그인에서도 앱별 적용을 변경할 수 있습니다. 변경 시 VPN이 재구성되어 연결이 잠시 끊길 수 있습니다.",14);
   label(l,"HTTP CONNECT는 TCP만 지원합니다. UDP·IPv6 지원은 제한되며 실제 IP 및 DNS 경로는 연결 후 확인해야 합니다.",14);
   setContentView(scroll);l.requestFocus();
-  try{JSONObject c=Config.load(this);if(c!=null){type.setSelection(c.getString("type").equals("http")?1:0);host.setText(c.getString("host"));port.setText(""+c.getInt("port"));user.setText(c.optString("user"));password.setText(c.optString("password"));JSONArray a=c.getJSONArray("apps");for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception e){state.setText("저장 정보 읽기 실패");}
+  try{JSONObject c=Config.load(this);if(c!=null){type.setSelection(c.getString("type").equals("http")?1:0);host.setText(c.getString("host"));port.setText(""+c.getInt("port"));user.setText(c.optString("user"));password.setText(c.optString("password"));JSONArray a=c.getJSONArray("apps");lastSavedApps=a.toString();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception e){state.setText("저장 정보 읽기 실패");}
+ }
+ private void refreshSelection(){
+  try{JSONObject c=Config.load(this);if(c==null)return;JSONArray a=c.getJSONArray("apps");String snapshot=a.toString();if(!snapshot.equals(lastSavedApps)){lastSavedApps=snapshot;chosen.clear();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception ignored){}
  }
  private static void update(TextView v,String value){if(!value.contentEquals(v.getText()))v.setText(value);}
  private TextView label(LinearLayout l,String text,int size){TextView v=new TextView(this);v.setText(text);v.setTextSize(size);v.setPadding(0,12,0,12);l.addView(v);return v;}
@@ -50,7 +54,7 @@ public final class MainActivity extends Activity {
   }));d.show();
  }
  private void choose(){
-  PackageManager pm=getPackageManager();List<ApplicationInfo> apps=new ArrayList<>(pm.getInstalledApplications(0));apps.removeIf(a->Config.excluded(a.packageName)||pm.getLaunchIntentForPackage(a.packageName)==null);
+  PackageManager pm=getPackageManager();List<ApplicationInfo> apps=new ArrayList<>(pm.getInstalledApplications(0));apps.removeIf(a->{String[] same=pm.getPackagesForUid(a.uid);return Config.excluded(a.packageName)||pm.getLaunchIntentForPackage(a.packageName)==null||same==null||same.length!=1||!a.packageName.equals(same[0]);});
   apps.sort(Comparator.comparing(a->pm.getApplicationLabel(a).toString(),String.CASE_INSENSITIVE_ORDER));
   String[] labels=new String[apps.size()];boolean[] checked=new boolean[apps.size()];
   for(int i=0;i<apps.size();i++){ApplicationInfo a=apps.get(i);labels[i]=pm.getApplicationLabel(a)+"\n"+a.packageName;checked[i]=chosen.contains(a.packageName);}

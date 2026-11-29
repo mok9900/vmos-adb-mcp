@@ -56,7 +56,7 @@ public final class ProxyService extends VpnService {
    for(String p:Set.of(Config.SELF,Config.HOST,Config.DIAG)){try{protectedUids.add(pm.getApplicationInfo(p,0).uid);}catch(PackageManager.NameNotFoundException ignored){}}
    JSONArray apps=cfg.getJSONArray("apps"), applied=new JSONArray();
    Builder b=new Builder().setSession("VMOS 앱별 프록시").setMtu(1500).addAddress("10.77.0.2",32).addRoute("0.0.0.0",0).addDnsServer("8.8.8.8").setBlocking(true);
-   for(int k=0;k<apps.length();k++){String pkg=apps.getString(k);if(Config.excluded(pkg))continue;try{if(protectedUids.contains(pm.getApplicationInfo(pkg,0).uid))continue;b.addAllowedApplication(pkg);applied.put(pkg);}catch(PackageManager.NameNotFoundException ignored){}}
+   for(int k=0;k<apps.length();k++){String pkg=apps.getString(k);if(Config.excluded(pkg))continue;try{int uid=pm.getApplicationInfo(pkg,0).uid;String[] same=pm.getPackagesForUid(uid);if(protectedUids.contains(uid)||same==null||same.length!=1||!pkg.equals(same[0]))continue;b.addAllowedApplication(pkg);applied.put(pkg);}catch(PackageManager.NameNotFoundException ignored){}}
    if(applied.length()==0)throw new IllegalArgumentException("No eligible app");
    String ip=null;for(InetAddress a:InetAddress.getAllByName(cfg.getString("host")))if(a instanceof Inet4Address){ip=a.getHostAddress();break;}
    if(ip==null)throw new java.io.IOException("IPv4 upstream required");

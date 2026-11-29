@@ -23,7 +23,7 @@ def rpc(method,params=None):
     with urllib.request.urlopen(req,timeout=100) as res: result=json.load(res)
     if "error" in result or result.get("result",{}).get("isError"):raise RuntimeError("RPC failed: "+str(params.get("name") if params else method))
     return result["result"]
-def call(name,**args):return rpc("tools/call",{"name":name,"arguments":args})["content"][0]["text"]
+def call(tool_name,**args):return rpc("tools/call",{"name":tool_name,"arguments":args})["content"][0]["text"]
 name="probe-"+uuid.uuid4().hex+".txt";apkname="probe-"+uuid.uuid4().hex+".apk";local=None;old=None;fixture_installed=False
 try:
     endpoint=urllib.parse.urlsplit(shell("run-as "+PKG+" cat files/extended-test-endpoint"))

@@ -27,7 +27,7 @@ public final class ControlProvider extends ContentProvider {
  private boolean eligible(String pkg){
   if(pkg==null||Config.excluded(pkg)||!pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))return false;
   PackageManager pm=getContext().getPackageManager();
-  try{ApplicationInfo a=pm.getApplicationInfo(pkg,0);if(pm.getLaunchIntentForPackage(pkg)==null)return false;
+  try{ApplicationInfo a=pm.getApplicationInfo(pkg,0);if(pm.getLaunchIntentForPackage(pkg)==null)return false;String[] same=pm.getPackagesForUid(a.uid);if(same==null||same.length!=1||!pkg.equals(same[0]))return false;
    for(String p:Set.of(Config.HOST,Config.DIAG,Config.SELF)){try{if(pm.getApplicationInfo(p,0).uid==a.uid)return false;}catch(PackageManager.NameNotFoundException ignored){}}
    return true;
   }catch(PackageManager.NameNotFoundException e){return false;}
@@ -58,6 +58,7 @@ public final class ControlProvider extends ContentProvider {
   if(!method.equals("set_app")&&!method.equals("set_enabled"))return error("UNKNOWN_ACTION");
   if(!b.containsKey("enabled"))return error("ENABLED_REQUIRED");
   boolean enable=b.getBoolean("enabled");
+  if(method.equals("set_app")&&!eligible(b.getString("package")))return error("APP_NOT_ELIGIBLE_OR_PROTECTED");
   if(cfg==null)return error("CONFIGURE_PROXY_IN_APP_FIRST");
   if(method.equals("set_app")){
    String pkg=b.getString("package");if(!eligible(pkg))return error("APP_NOT_ELIGIBLE_OR_PROTECTED");

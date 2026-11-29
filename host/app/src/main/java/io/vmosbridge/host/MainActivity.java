@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("입력 테스트").setView(e).setNegativeButton("닫기",null).show();
         });
         setContentView(scroll);root.requestFocus();refresh();
-        if(new File(getFilesDir(),"bootstrap.json").exists())start();
+        if(new File(getFilesDir(),"bootstrap.json").exists()||(prefs.getBoolean("enabled",false)&&new File(getFilesDir(),"config.enc").isFile()))start();
     }
     private void openSettings(){
         ScrollView scroll=new ScrollView(this);
