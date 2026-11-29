@@ -1,0 +1,49 @@
+name: VMOS ADB connectivity test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
+      VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
+    steps:
+      - name: Validate configuration
+        shell: bash
+        run: |
+          set -eu
+          test -n "$VMOS_SSH_HOST" || { echo "::error::VMOS_SSH_HOST secret is missing"; exit 1; }
+          test -n "$VMOS_SSH_PASSWORD" || { echo "::error::VMOS_SSH_PASSWORD secret is missing"; exit 1; }
+      - name: Install SSH and ADB
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass adb
+      - name: Test authorized VMOS connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SSHPASS="$VMOS_SSH_PASSWORD"
+          trap 'adb disconnect localhost:54231 >/dev/null 2>&1 || true; adb kill-server >/dev/null 2>&1 || true; if [ -n "${ssh_pid:-}" ]; then kill "$ssh_pid" 2>/dev/null || true; fi' EXIT
+          sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o NumberOfPasswordPrompts=1 -p 1824 -L 127.0.0.1:54231:localhost:1 -N "s@$VMOS_SSH_HOST" &
+          ssh_pid=$!
+          for i in {1..20}; do
+            kill -0 "$ssh_pid" 2>/dev/null || { echo "::error::SSH tunnel failed"; exit 1; }
+            if timeout 1 bash -c '</dev/tcp/127.0.0.1/54231' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "SSH tunnel ready"
+          adb start-server >/dev/null
+          for i in {1..5}; do
+            timeout 10 adb connect localhost:54231 || true
+            if [ "$(timeout 5 adb -s localhost:54231 get-state 2>/dev/null || true)" = device ]; then
+              echo "ADB connected"
+              timeout 10 adb -s localhost:54231 shell getprop ro.build.version.release
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::ADB did not reach device state; check VMOS device availability and authorization"
+          exit 1
