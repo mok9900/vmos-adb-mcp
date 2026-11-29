@@ -19,6 +19,7 @@ public final class HostService extends Service {
     private volatile McpServer mcp;
     private Thread thread;
     private PowerManager.WakeLock wake;
+    private volatile String lastStatus="Starting native MCP";
 
     @Override public void onCreate(){
         super.onCreate();
@@ -28,7 +29,7 @@ public final class HostService extends Service {
         wake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"VMOS:MCPHost");wake.setReferenceCounted(false);
     }
     @Override public int onStartCommand(Intent i,int f,int id){
-        startForeground(41,notification("Starting native MCP"));
+        startForeground(41,notification(lastStatus));
         if(running.compareAndSet(false,true)){
             wake.acquire();
             thread=new Thread(this::loop,"vmos-mcp-supervisor");thread.start();
@@ -40,6 +41,7 @@ public final class HostService extends Service {
         return new Notification.Builder(this,"mcp_host").setContentTitle("VMOS MCP Host").setContentText(message).setSmallIcon(android.R.drawable.stat_sys_upload).setOngoing(true).setContentIntent(pi).build();
     }
     private void status(String value){
+        lastStatus=value;
         Log.i(TAG,value);
         getSystemService(NotificationManager.class).notify(41,notification(value));
     }
@@ -49,25 +51,32 @@ public final class HostService extends Service {
         catch(Exception e){status("CONFIG_FAILED_"+e.getClass().getSimpleName());getSharedPreferences("host",0).edit().putBoolean("enabled",false).apply();running.set(false);stopSelf();return;}
         long delay=2;
         while(running.get()){
+            String stage="ADB";
             try{
                 LocalAdb adb=LocalAdb.get(this);
                 if(!adb.isConnected()&&!adb.connectLocal(5555))throw new IOException("Local ADB failed");
                 String ident=new String(adb.readService("shell:id",4096),StandardCharsets.UTF_8);
                 if(!ident.contains("uid="))throw new IOException("Local shell failed");
                 status("LOCAL_ADB_READY");
+                stage="MCP_BIND";
                 mcp=new McpServer(this,5555);mcp.start(10000,false);
+                status("LOCAL_MCP_LISTENING");
+                stage="MCP_INFO";
                 JSONObject info=rpc(mcp.url(),"device_info");
                 if(info.getJSONObject("result").optBoolean("isError"))throw new IOException("Local MCP failed");
                 status("LOCAL_MCP_DEVICE_INFO_PASS");
+                stage="MCP_SCREENSHOT";
                 JSONObject shot=rpc(mcp.url(),"screenshot");
                 if(shot.getJSONObject("result").optBoolean("isError")||!"image".equals(shot.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("type")))throw new IOException("Local screenshot failed");
                 status("LOCAL_MCP_SCREENSHOT_PASS");
+                stage="BINARY";
                 File bin=new File(getApplicationInfo().nativeLibraryDir,"libtunnel_client.so");
                 if(!bin.isFile())throw new IOException("Missing bundled binary");
                 Process help=new ProcessBuilder(bin.getAbsolutePath(),"help").redirectErrorStream(true).start();
                 Thread helpDrain=drain(help,false);
                 if(!help.waitFor(15,TimeUnit.SECONDS)||help.exitValue()!=0){help.destroyForcibly();throw new IOException("Native executable failed");}
                 status("NATIVE_BINARY_IN_APP_PASS");
+                stage="TUNNEL";
                 int healthPort;try(ServerSocket sock=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){healthPort=sock.getLocalPort();}
                 ProcessBuilder pb=new ProcessBuilder(bin.getAbsolutePath(),"run","--health.listen-addr","127.0.0.1:"+healthPort);
                 pb.directory(getFilesDir());pb.redirectErrorStream(true);
@@ -88,20 +97,37 @@ public final class HostService extends Service {
                 }
                 if(running.get())status("TUNNEL_PROCESS_EXITED");
             }catch(InterruptedException e){break;}
-            catch(Exception e){status("HOST_RETRY_"+e.getClass().getSimpleName());}
+            catch(Exception e){status("HOST_RETRY_"+stage+"_"+e.getClass().getSimpleName()); Log.i(TAG,"HOST_DIAGNOSTIC "+stage+" "+diagnostic(e)); try{LocalAdb.get(this).disconnect();}catch(Exception ignored){}}
             finally{cleanup();}
             if(running.get())try{Thread.sleep(delay*1000);delay=Math.min(60,delay*2);}catch(InterruptedException e){break;}
         }
         cleanup();
     }
     private static JSONObject rpc(String url,String tool)throws Exception{
-        HttpURLConnection h=(HttpURLConnection)new URL(url).openConnection();
-        h.setConnectTimeout(5000);h.setReadTimeout(30000);h.setRequestMethod("POST");h.setDoOutput(true);h.setRequestProperty("Content-Type","application/json");
+        HttpURLConnection h=(HttpURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);
+        h.setConnectTimeout(5000);h.setReadTimeout(30000);h.setRequestMethod("POST");h.setDoOutput(true);h.setRequestProperty("Content-Type","application/json; charset=utf-8");h.setRequestProperty("Accept","application/json, text/event-stream");h.setRequestProperty("Connection","close");
         byte[] body=new JSONObject().put("jsonrpc","2.0").put("id",1).put("method","tools/call").put("params",new JSONObject().put("name",tool).put("arguments",new JSONObject())).toString().getBytes(StandardCharsets.UTF_8);
         h.setFixedLengthStreamingMode(body.length);try(OutputStream out=h.getOutputStream()){out.write(body);}
+        int code=h.getResponseCode();if(code!=200){h.disconnect();throw new IOException("HTTP_STATUS_"+code);}
         try(InputStream in=h.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>16000000)throw new IOException("Response too big");out.write(b,0,n);}return new JSONObject(out.toString("UTF-8"));}finally{h.disconnect();}
     }
-    private boolean ready(int port){try{HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/readyz").openConnection();c.setConnectTimeout(1000);c.setReadTimeout(1000);try{return c.getResponseCode()==200;}finally{c.disconnect();}}catch(Exception e){return false;}}
+    private static String diagnostic(Exception e){
+        String msg=e.getMessage();
+        if(msg==null)return e.getClass().getSimpleName();
+        if(msg.matches("HTTP_STATUS_[0-9]{3}"))return msg;
+        String lower=msg.toLowerCase(java.util.Locale.ROOT);
+        if(lower.contains("permission denied"))return "PERMISSION_DENIED";
+        if(lower.contains("connection refused"))return "CONNECTION_REFUSED";
+        if(lower.contains("cleartext"))return "CLEARTEXT_BLOCKED";
+        if(lower.contains("address already in use"))return "ADDRESS_IN_USE";
+        if(lower.contains("timeout")||lower.contains("timed out"))return "TIMEOUT";
+        if(lower.contains("local mcp failed"))return "MCP_TOOL_ERROR";
+        if(lower.contains("local screenshot failed"))return "SCREENSHOT_TOOL_ERROR";
+        if(lower.contains("native executable"))return "BINARY_EXEC_FAILED";
+        if(lower.contains("tunnel readiness"))return "TUNNEL_NOT_READY";
+        StackTraceElement[] st=e.getStackTrace();return e.getClass().getSimpleName()+(st.length>0?" at "+st[0].getClassName()+"."+st[0].getMethodName()+":"+st[0].getLineNumber():"");
+    }
+    private boolean ready(int port){try{HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/readyz").openConnection(Proxy.NO_PROXY);c.setConnectTimeout(1000);c.setReadTimeout(1000);try{return c.getResponseCode()==200;}finally{c.disconnect();}}catch(Exception e){return false;}}
     private Thread drain(Process p,boolean classify){
         Thread t=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))){String line;boolean dns=false,tls=false,auth=false;while((line=r.readLine())!=null){if(!classify)continue;String lower=line.toLowerCase(java.util.Locale.ROOT);
             if(!dns&&(lower.contains("no such host")||lower.contains("lookup")&&lower.contains("failed")||lower.contains("dns")&&lower.contains("error"))){dns=true;Log.i(TAG,"TUNNEL_DNS_ERROR");}

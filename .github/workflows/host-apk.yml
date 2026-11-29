@@ -67,7 +67,19 @@ jobs:
             sleep 2
           done
           test "$(adb -s localhost:54231 get-state)" = device
-          adb -s localhost:54231 install -r host/app/build/outputs/apk/debug/app-debug.apk
+          if ! adb -s localhost:54231 install -r host/app/build/outputs/apk/debug/app-debug.apk >"$RUNNER_TEMP/vmos-host-install.log" 2>&1; then
+            if grep -q INSTALL_FAILED_UPDATE_INCOMPATIBLE "$RUNNER_TEMP/vmos-host-install.log"; then
+              echo 'Replacing only the development VMOS MCP Host app; credentials will be provisioned again'
+              adb -s localhost:54231 shell am force-stop io.vmosbridge.host
+              adb -s localhost:54231 uninstall io.vmosbridge.host
+              adb -s localhost:54231 install host/app/build/outputs/apk/debug/app-debug.apk
+            else
+              cat "$RUNNER_TEMP/vmos-host-install.log"
+              exit 1
+            fi
+          else
+            cat "$RUNNER_TEMP/vmos-host-install.log"
+          fi
           adb -s localhost:54231 shell am force-stop io.vmosbridge.host
           python - <<'PY'
           import json, os, subprocess
@@ -75,18 +87,19 @@ jobs:
           subprocess.run(["adb","-s","localhost:54231","shell","-T","run-as io.vmosbridge.host sh -c 'umask 077; mkdir -p files; cat > files/bootstrap.json'"],input=data,check=True,stdout=subprocess.DEVNULL)
           PY
           unset OPENAI_TUNNEL_ID CONTROL_PLANE_API_KEY
+          adb -s localhost:54231 logcat -c
           adb -s localhost:54231 shell am start -W -n io.vmosbridge.host/.MainActivity
           echo 'Host app launched; checking local and remote readiness without displaying secrets'
           for i in {1..30}; do
             logs="$(adb -s localhost:54231 logcat -d -s VmosHost:I)"
             if grep -q 'NATIVE_TUNNEL_READY' <<< "$logs"; then
-              grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|NATIVE_TUNNEL_READY' <<< "$logs" | tail -15
+              grep -E 'CONFIG_ENCRYPTED|LOCAL_ADB_READY|LOCAL_MCP_LISTENING|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|NATIVE_TUNNEL_READY' <<< "$logs" | tail -15
               echo 'HOST_NATIVE_TUNNEL_READY'
               exit 0
             fi
             if grep -q 'CONFIG_FAILED_' <<< "$logs"; then break; fi
             sleep 4
           done
-          grep -E 'CONFIG_ENCRYPTED|CONFIG_FAILED_|LOCAL_ADB_READY|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|TUNNEL_DNS_ERROR|TUNNEL_TLS_ERROR|TUNNEL_AUTH_ERROR|TUNNEL_PROCESS_EXITED|HOST_RETRY_' <<< "$logs" | tail -25 || true
+          grep -E 'CONFIG_ENCRYPTED|CONFIG_FAILED_|LOCAL_ADB_READY|LOCAL_MCP_LISTENING|LOCAL_MCP_DEVICE_INFO_PASS|LOCAL_MCP_SCREENSHOT_PASS|NATIVE_BINARY_IN_APP_PASS|TUNNEL_PROCESS_STARTED|TUNNEL_DNS_ERROR|TUNNEL_TLS_ERROR|TUNNEL_AUTH_ERROR|TUNNEL_PROCESS_EXITED|HOST_DIAGNOSTIC|MCP_REQUEST_ERROR|MCP_TOOL_ERROR|HOST_RETRY_' <<< "$logs" | tail -25 || true
           echo 'Native host readiness not yet verified'
           exit 1

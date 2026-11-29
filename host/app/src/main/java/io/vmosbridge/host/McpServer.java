@@ -2,6 +2,7 @@ package io.vmosbridge.host;
 
 import android.content.Context;
 import android.util.Base64;
+import android.util.Log;
 import fi.iki.elonen.NanoHTTPD;
 import org.json.*;
 import java.nio.charset.StandardCharsets;
@@ -32,8 +33,10 @@ final class McpServer extends NanoHTTPD {
         try {
             String len=s.getHeaders().get("content-length");
             if(len==null||Long.parseLong(len)>262144)return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Invalid request size");
-            Map<String,String> files=new HashMap<>();s.parseBody(files);
-            JSONObject req=new JSONObject(files.getOrDefault("postData",""));
+            int length=Integer.parseInt(len);
+            if(length<=0)return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Empty body");
+            byte[] data=new byte[length];new DataInputStream(s.getInputStream()).readFully(data);
+            JSONObject req=new JSONObject(new String(data,StandardCharsets.UTF_8));
             if(!req.has("id"))return newFixedLengthResponse(Response.Status.ACCEPTED,MIME_PLAINTEXT,"");
             Object id=req.get("id");
             try{
@@ -49,12 +52,12 @@ final class McpServer extends NanoHTTPD {
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
                     case "tools/call":
                         JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
-                        try{result=call(p.getString("name"),args);}catch(Exception e){result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
+                        try{result=call(p.getString("name"),args);}catch(Exception e){Log.i("VmosHost","MCP_TOOL_ERROR_"+e.getClass().getSimpleName());result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
                     default:return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32601).put("message","Method not found")));
                 }
                 return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result));
             }catch(Exception e){return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32602).put("message","Invalid request")));}
-        }catch(Exception e){return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Invalid JSON");}
+        }catch(Exception e){Log.i("VmosHost","MCP_REQUEST_ERROR_"+e.getClass().getSimpleName());return newFixedLengthResponse(Response.Status.BAD_REQUEST,MIME_PLAINTEXT,"Invalid JSON");}
     }
     private Response json(JSONObject obj){Response r=newFixedLengthResponse(Response.Status.OK,"application/json",obj.toString());r.addHeader("Cache-Control","no-store");return r;}
     private static JSONObject tool(String name,String description,String... props)throws JSONException{
@@ -91,7 +94,7 @@ final class McpServer extends NanoHTTPD {
                     return new JSONObject().put("content",new JSONArray().put(new JSONObject().put("type","image").put("mimeType","image/png").put("data",Base64.encodeToString(png,Base64.NO_WRAP))));
                 }
                 case "tap":return text(run(adb,"input tap "+coord(a,"x")+" "+coord(a,"y")));
-                case "swipe":{int d=a.getInt("duration_ms");if(d<50||d>5000)throw new IllegalArgumentException();return text(run(adb,"input swipe "+coord(a,"x1")+" "+coord(a,"y1")+" "+coord(a,"x2")+" "+coord(a,"y2")+" "+d));}
+                case "swipe":{int d=a.optInt("duration_ms",350);if(d<50||d>5000)throw new IllegalArgumentException();return text(run(adb,"input swipe "+coord(a,"x1")+" "+coord(a,"y1")+" "+coord(a,"x2")+" "+coord(a,"y2")+" "+d));}
                 case "input_text":{String v=a.getString("value");if(v.length()>300||!v.matches("[ -~]+")||v.contains("%s"))throw new IllegalArgumentException();return text(run(adb,"input text "+quote(v.replace(" ","%s"))));}
                 case "navigation":{String k=a.getString("key");if(!Set.of("HOME","BACK","ENTER","APP_SWITCH","ESCAPE").contains(k))throw new IllegalArgumentException();return text(run(adb,"input keyevent KEYCODE_"+k));}
                 case "list_apps":return text(shell(adb,"pm list packages -3",262144));
