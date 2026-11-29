@@ -52,7 +52,7 @@ final class McpServer extends NanoHTTPD {
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
                     case "tools/call":
                         JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
-                        try{result=call(p.getString("name"),args);}catch(Exception e){Log.i("VmosHost","MCP_TOOL_ERROR_"+e.getClass().getSimpleName());result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
+                        try{result=call(p.getString("name"),args);}catch(Exception e){Log.i("VmosHost","MCP_TOOL_ERROR_"+e.getClass().getSimpleName()+" at "+(e.getStackTrace().length>0?e.getStackTrace()[0].getMethodName()+":"+e.getStackTrace()[0].getLineNumber():"unknown"));result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
                     default:return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32601).put("message","Method not found")));
                 }
                 return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result));
@@ -82,11 +82,11 @@ final class McpServer extends NanoHTTPD {
     private JSONObject call(String name,JSONObject a)throws Exception{
         synchronized(lock){
             LocalAdb adb=LocalAdb.get(context);
-            if(!adb.isConnected()||name.equals("reconnect")){
+            if(name.equals("reconnect")){
                 if(!adb.connectLocal(adbPort))throw new IOException("ADB not connected");
             }
             switch(name){
-                case "reconnect":return text("device");
+                case "reconnect":return text(shell(adb,"id",4096).contains("uid=")?"device":"unknown");
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
                 case "screenshot":{
                     byte[] png=Base64.decode(shell(adb,"screencap -p | base64",12582912),Base64.DEFAULT);

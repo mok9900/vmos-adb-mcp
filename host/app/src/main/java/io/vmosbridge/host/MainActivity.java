@@ -96,13 +96,14 @@ public final class MainActivity extends Activity {
         if(!enabled&&!code.startsWith("CONFIG_FAILED"))code="STOPPED";
         long stamp=prefs.getLong("status_time",0);
         boolean stale=enabled&&stamp>0&&System.currentTimeMillis()-stamp>90000;
-        badge.setText(HostStatus.title(code,configured));
+        update(badge,HostStatus.title(code,configured));
         badge.setTextColor(code.equals("NATIVE_TUNNEL_READY")&&!stale?0xff167344:code.startsWith("HOST_RETRY")||code.startsWith("CONFIG_FAILED")?0xffad4c12:INK);
-        guide.setText(HostStatus.guide(code,configured)+(stale?"\n최근 상태 갱신이 없습니다. 연결 시작을 눌러 확인하세요.":""));
-        details.setText("진단 코드: "+code);
-        configState.setText(configured?"연결 정보: 저장됨 · API 키는 표시하지 않습니다.":"연결 정보: 없음 · 고급 설정에서 등록하세요.");
+        update(guide,HostStatus.guide(code,configured)+(stale?"\n최근 상태 갱신이 없습니다. 연결 시작을 눌러 확인하세요.":""));
+        update(details,"진단 코드: "+code);
+        update(configState,configured?"연결 정보: 저장됨 · API 키는 표시하지 않습니다.":"연결 정보: 없음 · 고급 설정에서 등록하세요.");
         startButton.setEnabled(configured);stopButton.setEnabled(enabled);
     }
+    private static void update(TextView v,String value){if(!value.contentEquals(v.getText()))v.setText(value);}
     private void start(){prefs.edit().putBoolean("enabled",true).putString("status","STARTING").putLong("status_time",System.currentTimeMillis()).apply();startForegroundService(new Intent(this,HostService.class));refresh();}
     private void restart(){stopService(new Intent(this,HostService.class));timer.postDelayed(this::start,600);}
 }

@@ -74,14 +74,50 @@ final class LocalAdb extends AbsAdbConnectionManager {
         return connect("127.0.0.1", port);
     }
     synchronized byte[] readService(String service, int maxBytes) throws Exception {
-        if (!isConnected()) throw new IOException("Local ADB not connected");
-        try (var stream = openStream(service); var in = stream.openInputStream(); var out = new ByteArrayOutputStream()) {
-            byte[] b = new byte[8192]; int n;
-            while ((n=in.read(b)) != -1) {
-                if (out.size()+n > maxBytes) throw new IOException("Output limit reached");
+        if (!service.startsWith("shell:")) throw new IOException("Unsupported service");
+        // Vendor adbd has exhibited failures when reusing consecutive short-lived shell streams.
+        // Reopen an authenticated loopback connection for each command, without retrying mutations.
+        try { disconnect(); } catch (IOException ignored) {}
+        if (!connect("127.0.0.1",5555)) throw new IOException("Local ADB reconnect failed");
+        String marker="__VMOS_DONE_"+java.util.UUID.randomUUID().toString().replace("-","")+"__";
+        String command=service.substring(6)+"; printf '\\n"+marker+"%s\\n' $?";
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        byte[] markerBytes=marker.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        try (var stream=openStream("shell:"+command)) {
+            byte[] b=new byte[8192];
+            while(true){
+                int n;
+                try { n=stream.read(b,0,b.length); }
+                catch(IOException e){android.util.Log.i("VmosHost","ADB_READ_END_"+e.getClass().getSimpleName());break;}
+                if(n<0)break;
+                if(n==0)continue;
+                if(out.size()+n>maxBytes+256)throw new IOException("Output limit reached");
                 out.write(b,0,n);
+                byte[] v=out.toByteArray();
+                int at=find(v,markerBytes,Math.max(0,v.length-n-markerBytes.length));
+                if(at>=0){
+                    int end=at+markerBytes.length;
+                    for(int k=end;k<v.length;k++){
+                        if(v[k]==10){
+                            String rc=new String(v,end,k-end,java.nio.charset.StandardCharsets.US_ASCII).trim();
+                            if(!rc.equals("0"))throw new IOException("ADB command returned nonzero");
+                            int outputEnd=at;
+                            if(outputEnd>0&&v[outputEnd-1]==10)outputEnd--;
+                            if(outputEnd>0&&v[outputEnd-1]==13)outputEnd--;
+                            return java.util.Arrays.copyOf(v,outputEnd);
+                        }
+                    }
+                }
             }
-            return out.toByteArray();
-        }
+            byte[] v=out.toByteArray();int at=find(v,markerBytes,0);
+            if(at>=0){
+                String rc=new String(v,at+markerBytes.length,v.length-at-markerBytes.length,java.nio.charset.StandardCharsets.US_ASCII).trim();
+                if(rc.equals("0"))return java.util.Arrays.copyOf(v,at);
+            }
+            throw new IOException("ADB shell completion marker missing");
+        } finally {try{disconnect();}catch(IOException ignored){}}
+    }
+    private static int find(byte[] data,byte[] needle,int from){
+        for(int i=from;i<=data.length-needle.length;i++){int j=0;while(j<needle.length&&data[i+j]==needle[j])j++;if(j==needle.length)return i;}return -1;
     }
 }
