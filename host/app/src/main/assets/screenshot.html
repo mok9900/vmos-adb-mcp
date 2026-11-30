@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:12px;color:CanvasText;background:Canvas}header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}h2{margin:0;font-size:16px}p{margin:6px 0;font-size:12px;opacity:.78}#shot{display:block;width:auto;max-width:100%;max-height:680px;margin:0 auto;border-radius:12px;object-fit:contain}#shot[hidden]{display:none}footer{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}button{font:inherit;font-size:13px;padding:9px 12px;border-radius:10px;border:1px solid #8a929b;background:Canvas;color:CanvasText;cursor:pointer}button:disabled{opacity:.45;cursor:default}#save{background:#2159bb;border-color:#2159bb;color:white}#message{overflow-wrap:anywhere}
+</style></head><body><header><div><h2>VMOS 화면 캡처</h2><p id="info">이미지 수신 중</p></div></header><img id="shot" alt="VMOS에서 직접 캡처한 화면" hidden><footer><button id="save" disabled>PNG 다운로드</button><button id="library" hidden disabled>파일 라이브러리에 저장</button></footer><p id="message" role="status"></p><script>
+(()=>{"use strict";
+const $=id=>document.getElementById(id), img=$("shot"), save=$("save"), library=$("library"), info=$("info"), msg=$("message");let file=null,url=null,serial=0,savedId=null;
+function render(result){
+ if(!result||result.isError)return;
+ const meta=result._meta||{}, data=result.structuredContent||{}, image=Array.isArray(result.content)?result.content.find(x=>x.type==="image"&&x.mimeType==="image/png"):null;
+ const b64=meta.capture_png||image?.data;if(typeof b64!=="string"||!b64.startsWith("iVBORw0KGgo")||b64.length>12582912)return;
+ try{
+  const raw=atob(b64),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  const filename=typeof data.filename==="string"&&/^VMOS-[0-9]{8}-[0-9]{6}\.png$/.test(data.filename)?data.filename:"VMOS-screenshot.png";
+  if(url)URL.revokeObjectURL(url);file=new File([bytes],filename,{type:"image/png"});savedId=null;url=URL.createObjectURL(file);img.src=url;img.hidden=false;save.disabled=false;library.hidden=typeof window.openai?.uploadFile!=="function";library.disabled=false;
+  img.onload=()=>{info.textContent=img.naturalWidth+" × "+img.naturalHeight+" · PNG · "+Math.ceil(file.size/1024)+" KB";window.openai?.notifyIntrinsicHeight?.(document.body.scrollHeight);};
+  img.onerror=()=>{msg.textContent="이미지 미리보기 실패. PNG 다운로드를 이용하세요.";};
+  msg.textContent="";
+ }catch(e){msg.textContent="이미지를 읽을 수 없습니다.";}
+}
+function compat(){const o=window.openai;if(!o)return;const m=o.toolResponseMetadata||{};const r=m.mcp_tool_result||m.call_tool_result||{};const structured=o.toolOutput||r.structuredContent||{};render({...r,structuredContent:structured,_meta:r._meta||m});}
+window.addEventListener("openai:set_globals",compat);compat();
+window.addEventListener("message",e=>{if(e.source!==window.parent||e.data?.jsonrpc!=="2.0")return;const d=e.data;
+ if(d.method==="ui/notifications/tool-result")render(d.params);
+ if(d.id===serial&&serial>0&&d.result){window.parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},"*");serial=0;}
+});
+serial=1;window.parent.postMessage({jsonrpc:"2.0",id:serial,method:"ui/initialize",params:{appInfo:{name:"VMOS Screen",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"}},"*");
+save.addEventListener("click",()=>{if(!file||!url)return;const a=document.createElement("a");a.href=url;a.download=file.name;document.body.appendChild(a);a.click();a.remove();});
+library.addEventListener("click",async()=>{if(!file||typeof window.openai?.uploadFile!=="function")return;library.disabled=true;try{const r=await window.openai.uploadFile(file,{library:true});savedId=r.fileId;if(!savedId)throw Error();msg.textContent="파일 라이브러리에 저장했습니다.";library.textContent="저장 완료";}catch(e){msg.textContent="파일 저장을 완료하지 못했습니다. PNG 다운로드를 이용하세요.";library.disabled=false;}});
+window.addEventListener("pagehide",()=>{if(url)URL.revokeObjectURL(url);});
+})();
+</script></body></html>

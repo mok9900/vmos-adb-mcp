@@ -15,6 +15,8 @@ final class McpServer extends NanoHTTPD {
     private final String path;
     private final int adbPort;
     private final Object lock=new Object();
+    private static final String SCREEN_UI="ui://vmos/screenshot.html";
+    private static final String SCREEN_MIME="text/html;profile=mcp-app";
     private static final String IME="io.vmosbridge.host/.HostIme";
 
     McpServer(Context context,int adbPort)throws IOException {
@@ -48,9 +50,14 @@ final class McpServer extends NanoHTTPD {
                     case "initialize":
                         String ver=p.optString("protocolVersion","2025-03-26");
                         if(!Set.of("2025-03-26","2025-06-18","2025-11-25").contains(ver))ver="2025-06-18";
-                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.4.0"));break;
+                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject()).put("resources",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.6.0"));break;
                     case "ping":result=new JSONObject();break;
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
+                    case "resources/list":result=new JSONObject().put("resources",new JSONArray().put(screenResource()));break;
+                    case "resources/templates/list":result=new JSONObject().put("resourceTemplates",new JSONArray());break;
+                    case "resources/read":
+                        if(!SCREEN_UI.equals(p.optString("uri")))return json(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",-32002).put("message","Resource not found")));
+                        result=new JSONObject().put("contents",new JSONArray().put(screenResource().put("text",screenHtml())));break;
                     case "tools/call":
                         JSONObject args=p.optJSONObject("arguments");if(args==null)args=new JSONObject();
                         try{result=call(p.getString("name"),args);}catch(Exception e){Log.i("VmosHost","MCP_TOOL_ERROR_"+e.getClass().getSimpleName()+" at "+(e.getStackTrace().length>0?e.getStackTrace()[0].getMethodName()+":"+e.getStackTrace()[0].getLineNumber():"unknown"));result=new JSONObject().put("isError",true).put("content",new JSONArray().put(new JSONObject().put("type","text").put("text","Tool failed: "+e.getClass().getSimpleName())));}break;
@@ -70,7 +77,7 @@ final class McpServer extends NanoHTTPD {
     private JSONArray tools()throws JSONException{
         return new JSONArray()
             .put(tool("device_info","Read this VMOS Android device information."))
-            .put(tool("screenshot","Capture the current authorized Android screen."))
+            .put(screenTool())
             .put(tool("tap","Tap screen coordinates.","x","integer","y","integer"))
             .put(tool("swipe","Swipe screen coordinates with duration in ms.","x1","integer","y1","integer","x2","integer","y2","integer","duration_ms","integer"))
             .put(tool("input_text","Type ASCII or Unicode (Korean) into a focused field; Unicode requires the MCP keyboard.","value","string"))
@@ -106,7 +113,15 @@ final class McpServer extends NanoHTTPD {
                 case "screenshot":{
                     byte[] png=Base64.decode(shell(adb,"screencap -p | base64",12582912),Base64.DEFAULT);
                     if(png.length<8||png[0]!=(byte)0x89||png[1]!=0x50||png[2]!=0x4e||png[3]!=0x47)throw new IOException("Invalid PNG");
-                    return new JSONObject().put("content",new JSONArray().put(new JSONObject().put("type","image").put("mimeType","image/png").put("data",Base64.encodeToString(png,Base64.NO_WRAP))));
+                    android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();opts.inJustDecodeBounds=true;
+                    android.graphics.BitmapFactory.decodeByteArray(png,0,png.length,opts);
+                    if(opts.outWidth<1||opts.outHeight<1)throw new IOException("Invalid PNG dimensions");
+                    String filename="VMOS-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".png";
+                    String encoded=Base64.encodeToString(png,Base64.NO_WRAP);
+                    JSONObject info=new JSONObject().put("filename",filename).put("mime_type","image/png").put("width",opts.outWidth).put("height",opts.outHeight).put("size_bytes",png.length);
+                    return new JSONObject().put("content",new JSONArray().put(new JSONObject().put("type","image").put("mimeType","image/png").put("data",encoded)))
+                        .put("structuredContent",info)
+                        .put("_meta",new JSONObject().put("capture_png",encoded));
                 }
                 case "tap":return text(run(adb,"input tap "+coord(a,"x")+" "+coord(a,"y")));
                 case "swipe":{int d=a.optInt("duration_ms",350);if(d<50||d>5000)throw new IllegalArgumentException();return text(run(adb,"input swipe "+coord(a,"x1")+" "+coord(a,"y1")+" "+coord(a,"x2")+" "+coord(a,"y2")+" "+d));}
@@ -133,6 +148,28 @@ final class McpServer extends NanoHTTPD {
                 default:throw new IllegalArgumentException();
             }
         }
+    }
+    private JSONObject screenResource()throws JSONException{
+        return new JSONObject().put("uri",SCREEN_UI).put("name","VMOS screen viewer").put("mimeType",SCREEN_MIME)
+            .put("_meta",new JSONObject().put("ui",new JSONObject().put("prefersBorder",true)
+                .put("csp",new JSONObject().put("connectDomains",new JSONArray()).put("resourceDomains",new JSONArray())))
+                .put("openai/widgetDescription","Shows an actual device screenshot and lets the user save the original PNG."));
+    }
+    private String screenHtml()throws IOException{
+        try(InputStream in=context.getAssets().open("screenshot.html");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>131072)throw new IOException("UI resource too large");out.write(b,0,n);}
+            return out.toString("UTF-8");
+        }
+    }
+    private static JSONObject screenTool()throws JSONException{
+        JSONObject properties=new JSONObject().put("filename",new JSONObject().put("type","string")).put("mime_type",new JSONObject().put("type","string"))
+            .put("width",new JSONObject().put("type","integer")).put("height",new JSONObject().put("type","integer")).put("size_bytes",new JSONObject().put("type","integer"));
+        return tool("screenshot","Capture and display the current authorized Android screen as an original PNG with a save/download control. Use when the user asks to see or receive a screenshot.")
+            .put("title","VMOS 화면 캡처")
+            .put("annotations",new JSONObject().put("readOnlyHint",true).put("destructiveHint",false).put("openWorldHint",false))
+            .put("outputSchema",new JSONObject().put("type","object").put("properties",properties).put("required",new JSONArray(Arrays.asList("filename","mime_type","width","height","size_bytes"))).put("additionalProperties",false))
+            .put("_meta",new JSONObject().put("ui",new JSONObject().put("resourceUri",SCREEN_UI)).put("openai/outputTemplate",SCREEN_UI)
+                .put("openai/toolInvocation/invoking","기기 화면 캡처 중").put("openai/toolInvocation/invoked","화면 캡처 완료"));
     }
     private JSONObject proxyControl(String name,JSONObject args)throws Exception{
         String method;android.os.Bundle b=new android.os.Bundle();

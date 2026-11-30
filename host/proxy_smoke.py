@@ -19,6 +19,21 @@ try:
     names={x["name"] for x in rpc("tools/list")["tools"]}
     assert {"proxy_status","proxy_list_apps","proxy_set_app","proxy_set_enabled"}<=names
     print("PROXY_MCP_DISCOVERY_PASS",len(names))
+    import base64, struct
+    desc=next(v for v in rpc("tools/list")["tools"] if v["name"]=="screenshot")
+    uri=desc["_meta"]["ui"]["resourceUri"]
+    assert any(v["uri"]==uri for v in rpc("resources/list")["resources"])
+    page=rpc("resources/read",{"uri":uri})["contents"][0]
+    assert page["mimeType"]=="text/html;profile=mcp-app" and "PNG 다운로드" in page["text"]
+    shot=rpc("tools/call",{"name":"screenshot","arguments":{}})
+    assert not shot.get("isError")
+    img=next(v for v in shot["content"] if v["type"]=="image")
+    raw=base64.b64decode(img["data"],validate=True)
+    assert raw[:8]==b"\x89PNG\r\n\x1a\n"
+    info=shot["structuredContent"]
+    assert len(raw)==info["size_bytes"] and struct.unpack(">II",raw[16:24])==(info["width"],info["height"])
+    assert shot["_meta"]["capture_png"]==img["data"]
+    print("SCREENSHOT_UI_RESOURCE_AND_PNG_PASS")
     state,err=call("proxy_status");assert not err and state["ok"]
     assert "io.vmosbridge.host" in state["protected"]
     assert not any(k in state for k in ("password","user","host","port","api_key"))
