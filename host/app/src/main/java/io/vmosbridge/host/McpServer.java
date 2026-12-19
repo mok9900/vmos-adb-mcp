@@ -50,7 +50,7 @@ final class McpServer extends NanoHTTPD {
                     case "initialize":
                         String ver=p.optString("protocolVersion","2025-03-26");
                         if(!Set.of("2025-03-26","2025-06-18","2025-11-25").contains(ver))ver="2025-06-18";
-                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject()).put("resources",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.6.0"));break;
+                        result=new JSONObject().put("protocolVersion",ver).put("capabilities",new JSONObject().put("tools",new JSONObject()).put("resources",new JSONObject())).put("serverInfo",new JSONObject().put("name","VMOS Native MCP").put("version","0.7.0"));break;
                     case "ping":result=new JSONObject();break;
                     case "tools/list":result=new JSONObject().put("tools",tools());break;
                     case "resources/list":result=new JSONObject().put("resources",new JSONArray().put(screenResource()));break;
@@ -95,6 +95,12 @@ final class McpServer extends NanoHTTPD {
             .put(tool("publish_file","Copy a staged file to Download/VMOS-MCP without overwriting.","name","string"))
             .put(tool("import_file","Copy a file from Download/VMOS-MCP into staging.","name","string"))
             .put(tool("install_apk","Install a user-approved staged APK after SHA-256 verification.","name","string","sha256","string","confirm","boolean"))
+            .put(tool("adb_shell","Execute a user-approved diagnostic shell command on this device.","command","string","confirm","boolean"))
+            .put(tool("logcat","Read recent Android error logs.","lines","integer"))
+            .put(tool("tcp_test","Test TCP connection from the protected host app.","host","string","port","integer"))
+            .put(tool("socks5_test","Test saved proxy profile using SOCKS5 without returning credentials."))
+            .put(tool("http_proxy_test","Test saved proxy profile using HTTP CONNECT without returning credentials."))
+            .put(tool("proxy_diagnose","Test saved proxy DNS, TCP, protocol and HTTPS connectivity."))
             .put(tool("proxy_status","Read proxy manager status, selected and currently routed apps. Never returns credentials."))
             .put(tool("proxy_list_apps","List installed eligible apps and their proxy selection and routing status."))
             .put(tool("proxy_set_app","Enable or disable proxy routing for one installed package using the saved proxy profile. May require Android VPN approval. Protected MCP apps cannot be selected.","package","string","enabled","boolean"))
@@ -102,12 +108,25 @@ final class McpServer extends NanoHTTPD {
     }
     private JSONObject call(String name,JSONObject a)throws Exception{
         synchronized(lock){
-            if(name.startsWith("proxy_"))return proxyControl(name,a);
+            if(name.startsWith("proxy_")||name.equals("socks5_test")||name.equals("http_proxy_test"))return proxyControl(name,a);
             LocalAdb adb=LocalAdb.get(context);
             if(name.equals("reconnect")){
                 if(!adb.connectLocal(adbPort))throw new IOException("ADB not connected");
             }
             switch(name){
+                case "adb_shell":{
+                    String cmd=a.getString("command");
+                    if(!a.optBoolean("confirm")||cmd.length()>1024||!cmd.matches("(id|uptime|df|free|wm size|ip addr|ip route|pm list packages|dumpsys connectivity|getprop)( [A-Za-z0-9._-]+)*"))throw new IllegalArgumentException("Diagnostic command not permitted");
+                    return text(shell(adb,cmd,65536));
+                }
+                case "logcat":return text(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536).replaceAll("(?i)(password|token|authorization|api[_-]?key)\\s*[:=]\\s*[^\\s]+","$1=[redacted]"));
+                case "tcp_test":{
+                    String host=a.getString("host");int port=a.getInt("port");
+                    if(!host.matches("[A-Za-z0-9.-]{1,253}")||port<1||port>65535)throw new IllegalArgumentException();
+                    long start=android.os.SystemClock.elapsedRealtime();
+                    try(java.net.Socket socket=new java.net.Socket()){socket.connect(new java.net.InetSocketAddress(host,port),5000);return text(new JSONObject().put("ok",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-start).toString());}
+                    catch(Exception e){return text(new JSONObject().put("ok",false).put("error",e.getClass().getSimpleName()).toString());}
+                }
                 case "reconnect":return text(shell(adb,"id",4096).contains("uid=")?"device":"unknown");
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
                 case "screenshot":{
@@ -174,6 +193,9 @@ final class McpServer extends NanoHTTPD {
     private JSONObject proxyControl(String name,JSONObject args)throws Exception{
         String method;android.os.Bundle b=new android.os.Bundle();
         switch(name){
+            case "socks5_test":method="diagnose";b.putString("type","socks5");break;
+            case "http_proxy_test":method="diagnose";b.putString("type","http");break;
+            case "proxy_diagnose":method="diagnose";break;
             case "proxy_status":method="status";break;
             case "proxy_list_apps":method="apps";break;
             case "proxy_set_app":method="set_app";b.putString("package",args.getString("package"));b.putBoolean("enabled",args.getBoolean("enabled"));break;

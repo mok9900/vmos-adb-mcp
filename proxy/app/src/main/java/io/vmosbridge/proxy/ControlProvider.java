@@ -45,6 +45,7 @@ public final class ControlProvider extends ContentProvider {
  private synchronized JSONObject handle(String method,Bundle b)throws Exception{
   Context c=getContext();JSONObject cfg=Config.load(c);
   if(method.equals("status"))return status(cfg);
+  if(method.equals("diagnose"))return cfg==null?error("CONFIGURE_PROXY_IN_APP_FIRST"):Diagnostics.test(cfg,b.getString("type",cfg.getString("type")));
   if(method.equals("apps")){
    JSONObject state=status(cfg);Set<String> selected=new HashSet<>(),active=new HashSet<>();
    JSONArray sel=state.getJSONArray("selected"),act=state.getJSONArray("active_apps");

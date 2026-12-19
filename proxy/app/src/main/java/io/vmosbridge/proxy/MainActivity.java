@@ -28,6 +28,10 @@ public final class MainActivity extends Activity {
   activeCount=design.text(summary,"현재 적용  0개",13,Design.MUTED,false);
   design.button(summary,"저장하고 연결",true,()->save(true));
   design.button(summary,"연결 중지",false,()->ProxyService.request(this,false));
+  design.button(summary,"저장된 프록시 연결 검사",false,()->{
+   android.app.ProgressDialog progress=android.app.ProgressDialog.show(this,"연결 검사","서버 응답 확인 중",true,false);
+   new Thread(()->{String result;try{JSONObject cfg=Config.load(this);result=cfg==null?"저장된 설정이 없습니다.":Diagnostics.test(cfg,cfg.getString("type")).toString(2);}catch(Exception e){result="검사 실패: "+e.getClass().getSimpleName();}final String report=result;runOnUiThread(()->{progress.dismiss();new AlertDialog.Builder(this).setTitle("연결 검사 결과").setMessage(report).setPositiveButton("닫기",null).show();});}).start();
+  });
   LinearLayout l=design.card(root);
   design.text(l,"서버 설정",17,Design.INK,true);
   design.text(l,"프록시 유형",13,Design.INK,true);
