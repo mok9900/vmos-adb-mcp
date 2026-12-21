@@ -17,8 +17,10 @@ import org.json.JSONObject;
 
 /** Disposable Android fixture for the candidate's own local server; no tunnel or ADB session. */
 public final class ConnectCandidateMcpProbe extends Instrumentation {
+    private String proxyMode;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        proxyMode=args==null?null:args.getString("proxy_status");
         start();
     }
 
@@ -30,6 +32,11 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             server.start(3500, false);
             URL url = new URL(server.url());
             if (!"127.0.0.1".equals(url.getHost())) throw new AssertionError("not_loopback");
+            if("allow".equals(proxyMode)||"deny".equals(proxyMode)){
+                verifyProvider(url,result);
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             JSONArray tools = rpc(url,"tools/list",new JSONObject()).getJSONArray("tools");
             int names = 0;
             for (int i = 0; i < tools.length(); i++) {
@@ -85,6 +92,32 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             if (server!=null) server.stop();
         }
         finish(Activity.RESULT_OK,result);
+    }
+
+    private void verifyProvider(URL url,Bundle result) throws Exception {
+        final boolean expected = "allow".equals(proxyMode);
+        final android.content.pm.PackageManager pm=getTargetContext().getPackageManager();
+        final boolean same = pm.checkSignatures("io.vmosbridge.host","io.vmosbridge.proxy")
+             == android.content.pm.PackageManager.SIGNATURE_MATCH;
+        if(same!=expected)throw new AssertionError("wrong_fixture_signers");
+        JSONObject params=new JSONObject().put("name","proxy_status").put("arguments",new JSONObject());
+        JSONObject response=rpc(url,"tools/call",params);
+        if(expected){
+            if(response.optBoolean("isError"))throw new AssertionError("authorized_status_failed");
+            JSONObject status=new JSONObject(response.getJSONArray("content").getJSONObject(0).getString("text"));
+            if(!status.getBoolean("ok")||status.getBoolean("configured")||status.getBoolean("running")||
+               status.getBoolean("desired_enabled")||!"selected_apps".equals(status.getString("scope")))
+                throw new AssertionError("unexpected_status");
+            for(String key:new String[]{"host","port","user","password","credentials"}){
+                if(status.has(key))throw new AssertionError("secret_field");
+            }
+            result.putString("stream","\nCONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS\n");
+        }else{
+            if(!response.optBoolean("isError")||
+               !"Tool failed: SecurityException".equals(response.getJSONArray("content").getJSONObject(0).getString("text")))
+                throw new AssertionError("wrong_signer_not_denied");
+            result.putString("stream","\nCONNECT_LOCAL_MCP_PROXY_STATUS_DIFFERENT_SIGNER_DENIED_PASS\n");
+        }
     }
 
     private static JSONObject tcp(URL url,int port) throws Exception {

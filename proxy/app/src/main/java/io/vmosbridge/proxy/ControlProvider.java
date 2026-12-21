@@ -12,6 +12,7 @@ import java.util.*;
 public final class ControlProvider extends ContentProvider {
  @Override public boolean onCreate(){return true;}
  private void authorize(){
+  getContext().enforceCallingPermission("io.vmosbridge.proxy.permission.CONTROL","Signed VMOS Connect required");
   int uid=Binder.getCallingUid();
   String[] packages=getContext().getPackageManager().getPackagesForUid(uid);
   if(!Config.HOST.equals(getCallingPackage())||packages==null||packages.length!=1||!Config.HOST.equals(packages[0]))throw new SecurityException("MCP host only");

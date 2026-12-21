@@ -162,6 +162,8 @@ jobs:
           "$build_tools/zipalign" -f 4 "$RUNNER_TEMP/connect-probe-stripped.apk" "$RUNNER_TEMP/connect-probe-aligned.apk"
           "$build_tools/apksigner" sign --ks "$RUNNER_TEMP/host-ui-fixture.p12" --ks-pass pass:fixture-only --out connect-ui-fixture/host-mcp-probe.apk "$RUNNER_TEMP/connect-probe-aligned.apk"
           "$build_tools/apksigner" verify connect-ui-fixture/host-mcp-probe.apk
+          "$build_tools/apksigner" sign --ks "$RUNNER_TEMP/host-ui-fixture.p12" --ks-pass pass:fixture-only --out connect-ui-fixture/proxy-matching-host-fixture.apk "$RUNNER_TEMP/proxy-ui-aligned.apk"
+          "$build_tools/apksigner" verify connect-ui-fixture/proxy-matching-host-fixture.apk
           cd provenance && sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -325,6 +327,9 @@ jobs:
             | tr -d '\r' | tee connect-ui-evidence/connect-local-mcp-probe.txt
           grep -Fx CONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS connect-ui-evidence/connect-local-mcp-probe.txt
           grep -Fx CONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS connect-ui-evidence/connect-local-mcp-probe.txt
+          a shell am instrument -w -e proxy_status deny io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
+            | tr -d '\r' | tee connect-ui-evidence/proxy-status-different-signer.txt
+          grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_DIFFERENT_SIGNER_DENIED_PASS connect-ui-evidence/proxy-status-different-signer.txt
       - name: Upgrade the actual Connect fixture while preserving private data
         run: |
           set -euo pipefail
@@ -420,6 +425,15 @@ jobs:
           assert negative["production_update_authorized"] is False
           print("CONNECT_PUBLIC_SIGNER_OFFLINE_COMPARISON_PASS")
           PY
+      - name: Verify matching-signature Connect can read stopped proxy status
+        run: |
+          set -euo pipefail
+          a() { timeout 60 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          a install --no-incremental connect-ui-fixture/proxy-matching-host-fixture.apk
+          a shell am instrument -w -e proxy_status allow io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
+            | tr -d '\r' | tee connect-ui-evidence/proxy-status-matching-signer.txt
+          grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS connect-ui-evidence/proxy-status-matching-signer.txt
       - name: Verify Connect labels missing and stale heartbeat evidence accurately
         run: |
           set -euo pipefail
