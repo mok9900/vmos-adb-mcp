@@ -407,7 +407,7 @@ jobs:
           a pull /sdcard/proxy-native-home.xml "$out/proxy-native-home.xml"
           grep -F 'package="io.vmosbridge.proxy"' "$out/proxy-native-home.xml" >/dev/null
           echo 'PROXY_X86_NATIVE_FIXTURE_INSTALLED_VPN_NOT_STARTED'
-      - name: Exercise Android VPN consent and IPv4 TUN lifecycle with no external proxy
+      - name: Exercise Android VPN consent, IPv4 TUN lifecycle and isolated SOCKS5 payload
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/connect-ui-evidence"
@@ -417,7 +417,7 @@ jobs:
           trap 'a shell am force-stop io.vmosbridge.proxy || true' EXIT
           export VPN_FIXTURE_EVIDENCE="$out"
           python3 - <<'PY'
-          import os, re, subprocess, time, xml.etree.ElementTree as ET
+          import os, re, socket, socketserver, struct, subprocess, threading, time, xml.etree.ElementTree as ET
           from pathlib import Path
           out = Path(os.environ["VPN_FIXTURE_EVIDENCE"])
           pkg = "io.vmosbridge.proxy"
@@ -460,11 +460,58 @@ jobs:
           def open_whole():
               tap(label("이 프로필 전체 IPv4 프록시 연결",-1)[1])
               tap(app_confirm("android:id/button1")[1])
+          # The emulator's host alias points only at this CI runner. Never forward traffic.
+          alias = "10.0.2.2"
+          marker = b"vmos-ci-payload-v1\n"
+          def take(conn, count):
+              data = bytearray()
+              while len(data) < count:
+                  part = conn.recv(count - len(data))
+                  if not part: raise EOFError
+                  data.extend(part)
+              return bytes(data)
+          class FixtureServer(socketserver.ThreadingTCPServer):
+              daemon_threads = True
+          class Direct(socketserver.BaseRequestHandler):
+              def handle(self):
+                  self.request.settimeout(4)
+                  try:
+                      if take(self.request,len(marker)) == marker:
+                          self.request.sendall(b"direct-ok\n")
+                  except (OSError, EOFError): pass
+          direct = FixtureServer(("127.0.0.1",0), Direct)
+          class Socks(socketserver.BaseRequestHandler):
+              def handle(self):
+                  c = self.request
+                  c.settimeout(4)
+                  try:
+                      v,n = take(c,2)
+                      if v != 5 or b"\0" not in take(c,n): return
+                      c.sendall(b"\5\0")
+                      if take(c,4) != b"\5\1\0\1": return
+                      host = socket.inet_ntoa(take(c,4))
+                      port = struct.unpack("!H",take(c,2))[0]
+                      if (host,port) != (alias,direct.server_address[1]):
+                          c.sendall(b"\5\2\0\1" + bytes(6))
+                          return
+                      c.sendall(b"\5\0\0\1" + bytes(6))
+                      if take(c,len(marker)) == marker: c.sendall(b"tunneled-ok\n")
+                  except (OSError, EOFError): pass
+          proxy = FixtureServer(("127.0.0.1",0), Socks)
+          for server in (direct,proxy):
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+          def payload(excluded=False):
+              command = ["adb","-s","emulator-5554","shell","-T"]
+              if excluded: command += ["run-as",pkg.replace(".proxy",".host")]
+              result = subprocess.run(command + ["toybox","nc","-w","5",alias,str(direct.server_address[1])],
+                                      input=marker, capture_output=True, timeout=12, check=True)
+              return result.stdout.strip()
           assert not tun_state()
+          assert payload() == b"direct-ok", "Baseline direct fixture failed"
           tap(label("프록시 정보 한 번에 입력",1)[1])
           tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
                               and n.get("password")=="true")[1])
-          shell("input","text","127.0.0.1:1")
+          shell("input","text",f"{alias}:{proxy.server_address[1]}")
           tap(app_confirm("android:id/button1")[1])
           tap(label("설정 저장",1)[1])
           assert "name=\"config\"" in shell("run-as",pkg,"cat","shared_prefs/secure.xml")
@@ -480,6 +527,12 @@ jobs:
           time.sleep(2)
           assert tun_state(), "VPN did not remain attached"
           (out/"proxy-tun-established.txt").write_text(shell("ip","-4","addr","show"))
+          actual = payload()
+          excluded_actual = payload(excluded=True)
+          (out/"proxy-traffic-paths.txt").write_bytes(actual + b"\n" + excluded_actual + b"\n")
+          assert actual == b"tunneled-ok", "Ordinary payload did not traverse SOCKS5"
+          assert excluded_actual == b"direct-ok", "Protected Connect UID did not bypass the VPN"
+          print("PROXY_LOCAL_SOCKS5_PAYLOAD_AND_CONNECT_UID_BYPASS_PASS")
           tap(label("연결 중지",-1)[1])
           await_tun(False)
           (out/"proxy-tun-stopped.txt").write_text(shell("ip","-4","addr","show"))
