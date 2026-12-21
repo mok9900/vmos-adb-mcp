@@ -133,7 +133,7 @@ jobs:
               "$aapt2" link -I "$platform" --manifest "$base.xml" -o "$base-unsigned.apk"
               "$signer" sign --ks "$work/$module.p12" --ks-pass pass:fixture-only --out "$base.apk" "$base-unsigned.apk"
             done
-            a install "$work/$module-1.apk"
+            a install --no-incremental "$work/$module-1.apk"
             a shell "run-as io.vmosbridge.atomic.$module sh -c 'echo marker_$module > marker'"
           done
           "$signer" sign --ks "$work/host.p12" --ks-pass pass:fixture-only --out "$work/proxy-2-wrong.apk" "$work/proxy-2-unsigned.apk"
@@ -148,14 +148,47 @@ jobs:
               test "$marker" = "marker_$module"
             done
           }
+          create_session() {
+            local reply
+            reply="$(a shell pm install-create "$@" | tr -d '\r')" || return 1
+            if [[ "$reply" =~ ^Success:\ created\ install\ session\ \[([0-9]+)\]$ ]]; then
+              printf '%s\n' "${BASH_REMATCH[1]}"
+            else
+              printf 'Creating fixture session failed: %s\n' "$reply" >&2
+              return 1
+            fi
+          }
+          write_fixture() {
+            local session="$1" apk="$2" size reply
+            size="$(wc -c < "$apk")"
+            reply="$(a shell -T pm install-write -S "$size" "$session" base.apk - < "$apk" | tr -d '\r')" || return 1
+            printf '%s\n' "$reply"
+            [[ "$reply" == "Success: streamed $size bytes" ]]
+          }
+          install_atomic_fixture_pair() (
+            local parent="" left="" right="" reply
+            trap 'for session in "$parent" "$left" "$right"; do if [[ -n "$session" ]]; then a shell pm install-abandon "$session" >/dev/null 2>&1 || true; fi; done' EXIT
+            parent="$(create_session --multi-package -r)" || return 1
+            left="$(create_session -r)" || return 1
+            right="$(create_session -r)" || return 1
+            write_fixture "$left" "$1" || return 1
+            write_fixture "$right" "$2" || return 1
+            reply="$(a shell pm install-add-session "$parent" "$left" "$right" | tr -d '\r')" || return 1
+            printf '%s\n' "$reply"
+            [[ "$reply" == Success ]] || return 1
+            reply="$(a shell pm install-commit "$parent" | tr -d '\r')" || { printf '%s\n' "$reply"; return 1; }
+            printf '%s\n' "$reply"
+            if [[ "$reply" != Success ]]; then return 1; fi
+            parent="" left="" right=""
+          )
           assert_device_state 1 | tee "$out/atomic-before.txt"
-          if a install-multi-package -r "$work/host-2.apk" "$work/proxy-2-wrong.apk" > "$out/atomic-rejection.txt" 2>&1; then
+          if install_atomic_fixture_pair "$work/host-2.apk" "$work/proxy-2-wrong.apk" > "$out/atomic-rejection.txt" 2>&1; then
             echo 'Unexpectedly committed a package signed with the wrong key'; exit 1
           fi
           cat "$out/atomic-rejection.txt"
-          grep -Ei 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signature(s)? (do(es)? not|don.t) match' "$out/atomic-rejection.txt"
           assert_device_state 1 | tee "$out/atomic-after-rejection.txt"
-          a install-multi-package -r "$work/host-2.apk" "$work/proxy-2.apk" | tee "$out/atomic-commit.txt"
+          grep -Ei 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signature(s)? (do(es)? not|don.t) match' "$out/atomic-rejection.txt"
+          install_atomic_fixture_pair "$work/host-2.apk" "$work/proxy-2.apk" | tee "$out/atomic-commit.txt"
           assert_device_state 2 | tee "$out/atomic-after-success.txt"
           echo 'ATOMIC_PAIR_UPDATE_AND_REJECTION_PASS'
       - uses: actions/upload-artifact@v4
