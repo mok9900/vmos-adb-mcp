@@ -95,5 +95,28 @@ class SafeDeploymentTest(unittest.TestCase):
         self.assertEqual(events[-1], ("shell", "pm", "install-create", "-r", "--multi-package"))
         self.assertEqual((configs, launches), (0, 0))
 
+class ApkSignerOutputTest(unittest.TestCase):
+    def test_legacy_and_current_labels_agree(self):
+        digest = "A" * 64
+        raw = (f"Signer #1 certificate SHA-256 digest: {digest}\n"
+               f"V2 Signer: certificate SHA-256 digest: {digest}\n")
+        self.assertEqual(deploy.certificate_fingerprints(raw), (digest.lower(),))
+
+    def test_source_stamp_and_public_key_are_not_apk_signers(self):
+        raw = (f"V2 Signer: certificate SHA-256 digest: {'a' * 64}\n"
+               f"Source Stamp Signer certificate SHA-256 digest: {'b' * 64}\n"
+               f"V2 Signer: public key SHA-256 digest: {'c' * 64}\n")
+        self.assertEqual(deploy.certificate_fingerprints(raw), ("a" * 64,))
+
+    def test_stamp_only_fails_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+            deploy.certificate_fingerprints(f"Source Stamp Signer certificate SHA-256 digest: {'a' * 64}")
+
+    def test_disagreeing_signature_schemes_fail_closed(self):
+        raw = (f"V2 Signer: certificate SHA-256 digest: {'a' * 64}\n"
+               f"V3.1 Signer: certificate SHA-256 digest: {'b' * 64}\n")
+        with self.assertRaisesRegex(RuntimeError, "different signers"):
+            deploy.certificate_fingerprints(raw)
+
 if __name__ == "__main__":
     unittest.main()

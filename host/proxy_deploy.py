@@ -6,13 +6,31 @@ HOST="io.vmosbridge.host"; PROXY="io.vmosbridge.proxy"
 def run(*a,**kw):return subprocess.run([*ADB,*a],timeout=120,**kw)
 def adb(*a):return subprocess.check_output([*ADB,*a],timeout=60).decode().strip()
 def shell(cmd):return adb("shell",cmd)
+_APK_SIGNER = re.compile(
+    r"^(?:(V[1-4](?:\.[0-9]+)?)\s+)?Signer(?:\s+#[0-9]+)?:?\s+"
+    r"certificate SHA-256 digest:\s*([a-f0-9]{64})\s*$", re.IGNORECASE
+)
+
+def certificate_fingerprints(output):
+    """Read APK signers only; a source stamp is not an Android package signer."""
+    by_scheme = {}
+    for line in output.splitlines():
+        match = _APK_SIGNER.fullmatch(line.strip())
+        if match:
+            scheme, digest = match.groups()
+            by_scheme.setdefault((scheme or "legacy").lower(), set()).add(digest.lower())
+    active_sets = {frozenset(values) for values in by_scheme.values()}
+    if not active_sets:
+        raise RuntimeError("APK signer could not be verified")
+    if len(active_sets) != 1:
+        raise RuntimeError("APK signature schemes report different signers; compatibility not established")
+    return tuple(sorted(next(iter(active_sets))))
+
 def cert(apk):
     sdk=pathlib.Path(os.environ["ANDROID_HOME"])
     signer=next(x/"apksigner" for x in sorted((sdk/"build-tools").iterdir(),reverse=True) if (x/"apksigner").is_file())
-    out=subprocess.check_output([str(signer),"verify","--print-certs",str(apk)],text=True)
-    digests=tuple(sorted({x.lower() for x in re.findall(r"certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$", out, re.M)}))
-    if not digests: raise RuntimeError("APK signer could not be verified")
-    return digests
+    out=subprocess.check_output([str(signer),"verify","--print-certs",str(apk)],text=True,timeout=60)
+    return certificate_fingerprints(out)
 def provision():
     raw=json.dumps({"tunnel_id":os.environ["OPENAI_TUNNEL_ID"],"api_key":os.environ["CONTROL_PLANE_API_KEY"]}).encode()
     run("shell","-T","run-as "+HOST+" sh -c 'umask 077; mkdir -p files; cat > files/bootstrap.json'",input=raw,check=True,stdout=subprocess.DEVNULL)
