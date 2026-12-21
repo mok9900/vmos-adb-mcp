@@ -148,39 +148,30 @@ jobs:
               test "$marker" = "marker_$module"
             done
           }
-          create_session() {
-            local reply
-            reply="$(a shell pm install-create "$@" | tr -d '\r')" || return 1
-            if [[ "$reply" =~ ^Success:\ created\ install\ session\ \[([0-9]+)\]$ ]]; then
-              printf '%s\n' "${BASH_REMATCH[1]}"
-            else
-              printf 'Creating fixture session failed: %s\n' "$reply" >&2
-              return 1
-            fi
+          install_atomic_fixture_pair() {
+            python3 - "$1" "$2" <<'PY'
+          import pathlib
+          import subprocess
+          import sys
+          sys.path.insert(0, "host")
+          import proxy_deploy
+
+          # Exercise the branch's actual transaction implementation. This
+          # runner uses only disposable fixture APKs on the local emulator.
+          proxy_deploy.ADB = ["adb", "-s", "emulator-5554"]
+          try:
+              proxy_deploy.install_pair([
+                  ("io.vmosbridge.atomic.host", pathlib.Path(sys.argv[1]), True),
+                  ("io.vmosbridge.atomic.proxy", pathlib.Path(sys.argv[2]), True),
+              ])
+          except subprocess.CalledProcessError as exc:
+              if isinstance(exc.output, bytes):
+                  print(exc.output.decode(errors="replace").strip())
+              raise SystemExit(1)
+          else:
+              print("Success")
+          PY
           }
-          write_fixture() {
-            local session="$1" apk="$2" size reply
-            size="$(wc -c < "$apk")"
-            reply="$(a shell -T pm install-write -S "$size" "$session" base.apk - < "$apk" | tr -d '\r')" || return 1
-            printf '%s\n' "$reply"
-            [[ "$reply" == "Success: streamed $size bytes" ]]
-          }
-          install_atomic_fixture_pair() (
-            parent="" left="" right="" reply=""
-            trap 'for session in "$parent" "$left" "$right"; do if [[ -n "$session" ]]; then a shell pm install-abandon "$session" >/dev/null 2>&1 || true; fi; done' EXIT
-            parent="$(create_session --multi-package -r)" || return 1
-            left="$(create_session -r)" || return 1
-            right="$(create_session -r)" || return 1
-            write_fixture "$left" "$1" || return 1
-            write_fixture "$right" "$2" || return 1
-            reply="$(a shell pm install-add-session "$parent" "$left" "$right" | tr -d '\r')" || return 1
-            printf '%s\n' "$reply"
-            [[ "$reply" == Success ]] || return 1
-            reply="$(a shell pm install-commit "$parent" | tr -d '\r')" || { printf '%s\n' "$reply"; return 1; }
-            printf '%s\n' "$reply"
-            if [[ "$reply" != Success ]]; then return 1; fi
-            parent="" left="" right=""
-          )
           assert_device_state 1 | tee "$out/atomic-before.txt"
           # Prove the deliberately wrong-signed child independently because Android 11
           # may return only a generic status for the parent multi-package commit.
