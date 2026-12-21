@@ -1,0 +1,71 @@
+name: Verify Android build provenance (no deployment)
+on:
+  push:
+    branches: [fix/apk-build-provenance]
+permissions:
+  contents: read
+concurrency:
+  group: vmos-build-provenance
+  cancel-in-progress: false
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Bundle verified native engines
+        run: |
+          set -euo pipefail
+          tag=v0.0.21
+          archive="tunnel-client-$tag-linux-arm64.zip"
+          base="https://github.com/openai/tunnel-client/releases/download/$tag"
+          mkdir -p "$RUNNER_TEMP/host-tunnel"
+          cd "$RUNNER_TEMP/host-tunnel"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep -F "$archive" SHA256SUMS.txt | sha256sum --check --strict
+          unzip -q "$archive"
+          binary="$(find . -type f -name tunnel-client -print -quit)"
+          test -n "$binary"
+          target="$GITHUB_WORKSPACE/host/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$target"
+          install -m 0755 "$binary" "$target/libtunnel_client.so"
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL https://github.com/tun2proxy/tun2proxy/releases/download/v0.8.7/tun2proxy-android-libs.zip -o "$RUNNER_TEMP/engine.zip"
+          echo "e85d311ade195fe90d6b018585bb86f2f0d8c5ec61f52603b016a6a5d78c6cc4  $RUNNER_TEMP/engine.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/engine.zip" -d "$RUNNER_TEMP/proxy-engine"
+          so="$(find "$RUNNER_TEMP/proxy-engine" -path '*/arm64-v8a/libtun2proxy.so' -print -quit)"
+          test -n "$so"
+          mkdir -p proxy/app/src/main/jniLibs/arm64-v8a
+          cp "$so" proxy/app/src/main/jniLibs/arm64-v8a/
+      - name: Compile both APKs
+        run: |
+          gradle -p host :app:assembleDebug --no-daemon
+          gradle -p proxy :app:assembleDebug --no-daemon
+      - name: Verify packaged source revision
+        run: |
+          set -euo pipefail
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          test -x "$aapt2"
+          mkdir -p provenance
+          for module in host proxy; do
+            apk="$module/app/build/outputs/apk/debug/app-debug.apk"
+            "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/$module-resources.txt"
+            grep -A 4 'string/vmos_source_build' "$RUNNER_TEMP/$module-resources.txt" | grep -F "$GITHUB_SHA"
+            cp "$apk" "provenance/$module-debug.apk"
+          done
+          cd provenance
+          sha256sum *-debug.apk > SHA256SUMS.txt
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-build-provenance-no-deploy
+          path: provenance/
+          if-no-files-found: error
