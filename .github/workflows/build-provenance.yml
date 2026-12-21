@@ -20,6 +20,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Test safe deployment policy without a device
+        run: python3 -m unittest discover -s host -p test_proxy_deploy.py -v
       - name: Bundle verified native engines
         run: |
           set -euo pipefail
