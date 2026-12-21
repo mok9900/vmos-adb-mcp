@@ -53,7 +53,7 @@ jobs:
         run: gradle -p host :app:testDebugUnitTest --no-daemon
       - name: Compile both APKs
         run: |
-          gradle -p host :app:assembleDebug --no-daemon
+          gradle -p host :app:assembleDebug :inspector:assembleDebug --no-daemon
           gradle -p proxy :app:assembleDebug --no-daemon
       - name: Verify packaged source revision
         run: |
@@ -71,6 +71,14 @@ jobs:
             grep -Ei 'certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}' "provenance/$module-SIGNATURE-VERIFICATION.txt" > "provenance/$module-SIGNER-SHA256.txt"
             cp "$apk" "provenance/$module-debug.apk"
           done
+          inspector="host/inspector/build/outputs/apk/debug/inspector-debug.apk"
+          "$aapt2" dump badging "$inspector" > "$RUNNER_TEMP/inspector-badging.txt"
+          grep -F "package: name='io.vmosbridge.inspect'" "$RUNNER_TEMP/inspector-badging.txt"
+          if grep -E '^uses-permission:.*(INTERNET|ACCESS_NETWORK_STATE|REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES)' "$RUNNER_TEMP/inspector-badging.txt"; then
+            echo "Unexpected inspector permission"; exit 1
+          fi
+          "$apksigner" verify --verbose --print-certs "$inspector" > provenance/inspector-SIGNATURE-VERIFICATION.txt
+          cp "$inspector" provenance/inspector-debug.apk
           cd provenance
           sha256sum *-debug.apk > SHA256SUMS.txt
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
