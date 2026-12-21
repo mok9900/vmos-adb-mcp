@@ -595,14 +595,33 @@ jobs:
                           self.request.sendall(b"direct-ok\n")
                   except (OSError, EOFError): pass
           direct = FixtureServer(("127.0.0.1",0), Direct)
+          accepted_auth, rejected_auth = threading.Event(), threading.Event()
           class Socks(socketserver.BaseRequestHandler):
+              auth_required = False
               def handle(self):
                   c = self.request
                   c.settimeout(4)
                   try:
                       v,n = take(c,2)
-                      if v != 5 or b"\0" not in take(c,n): return
-                      c.sendall(b"\5\0")
+                      methods = take(c,n)
+                      if v != 5: return
+                      if self.auth_required:
+                          if b"\2" not in methods: return
+                          c.sendall(b"\5\2")
+                          av,nu = take(c,2)
+                          user = take(c,nu)
+                          np = take(c,1)[0]
+                          password = take(c,np)
+                          accepted = av == 1 and user == b"fixtureuser" and password == b"fixturegood"
+                          if not accepted:
+                              rejected_auth.set()
+                              c.sendall(b"\1\1")
+                              return
+                          accepted_auth.set()
+                          c.sendall(b"\1\0")
+                      else:
+                          if b"\0" not in methods: return
+                          c.sendall(b"\5\0")
                       if take(c,4) != b"\5\1\0\1": return
                       host = socket.inet_ntoa(take(c,4))
                       port = struct.unpack("!H",take(c,2))[0]
@@ -613,7 +632,10 @@ jobs:
                       if take(c,len(marker)) == marker: c.sendall(b"tunneled-ok\n")
                   except (OSError, EOFError): pass
           proxy = FixtureServer(("127.0.0.1",0), Socks)
-          for server in (direct,proxy):
+          class AuthSocks(Socks):
+              auth_required = True
+          auth_proxy = FixtureServer(("127.0.0.1",0), AuthSocks)
+          for server in (direct,proxy,auth_proxy):
               threading.Thread(target=server.serve_forever,daemon=True).start()
           def payload(excluded=False):
               command = ["adb","-s","emulator-5554","shell","-T"]
@@ -689,6 +711,31 @@ jobs:
           tap(label("연결 중지",-1)[1])
           await_tun(False)
           print("PROXY_SELECTED_APP_PAYLOAD_AND_UNSELECTED_DIRECT_PASS")
+          def use_fixture_password(password):
+              shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
+              tap(label("프록시 정보 한 번에 입력",1)[1])
+              tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
+                                  and n.get("password")=="true")[1])
+              shell("input","text",f"{alias}:{auth_proxy.server_address[1]}:fixtureuser:{password}")
+              tap(app_confirm("android:id/button1")[1])
+              tap(label("저장하고 연결",-1)[1])
+              await_tun(True)
+          def stop_fixture_vpn():
+              shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
+              tap(label("연결 중지",-1)[1])
+              await_tun(False)
+          use_fixture_password("fixturewrong")
+          negative = ordinary(vpn=True)
+          assert rejected_auth.wait(2), "Native engine did not reach credential rejection"
+          assert not accepted_auth.is_set() and negative != b"tunneled-ok"
+          stop_fixture_vpn()
+          use_fixture_password("fixturegood")
+          positive = ordinary(vpn=True)
+          assert accepted_auth.wait(2), "Native engine did not reach credential acceptance"
+          assert positive == b"tunneled-ok", f"Authenticated payload: {positive!r}"
+          stop_fixture_vpn()
+          (out/"proxy-native-auth-results.txt").write_text("bad_credentials_rejected=true\nvalid_credentials_delivered_payload=true\n")
+          print("PROXY_NATIVE_SOCKS5_AUTH_NEGATIVE_AND_POSITIVE_PASS")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
