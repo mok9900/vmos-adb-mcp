@@ -88,23 +88,32 @@ jobs:
           path: provenance/
           if-no-files-found: error
 
-      - name: Build separate UI-only APKs for the x86 Android fixture
+      - name: Prepare separate UI-only APKs with distinct test certificates
         run: |
           set -euo pipefail
-          mv host/app/src/main/jniLibs "$RUNNER_TEMP/connect-native-libs"
-          mv proxy/app/src/main/jniLibs "$RUNNER_TEMP/proxy-native-libs"
-          gradle -p host :app:assembleDebug --no-daemon
-          gradle -p proxy :app:assembleDebug --no-daemon
           mkdir -p connect-ui-fixture
-          cp host/app/build/outputs/apk/debug/app-debug.apk connect-ui-fixture/host.apk
-          cp proxy/app/build/outputs/apk/debug/app-debug.apk connect-ui-fixture/proxy.apk
-          python3 - <<'PY'
-          import pathlib, zipfile
-          for apk in pathlib.Path("connect-ui-fixture").glob("*.apk"):
-              with zipfile.ZipFile(apk) as z:
-                  if any(n.startswith("lib/") for n in z.namelist()):
-                      raise SystemExit(f"Unexpected native binary in UI-only fixture: {apk}")
+          build_tools="$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)")"
+          test -x "$build_tools/zipalign"
+          for module in host proxy; do
+            input="provenance/$module-debug.apk"
+            stripped="$RUNNER_TEMP/$module-ui-stripped.apk"
+            aligned="$RUNNER_TEMP/$module-ui-aligned.apk"
+            keystore="$RUNNER_TEMP/$module-ui-fixture.p12"
+            python3 - "$input" "$stripped" <<'PY'
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2], "w") as fixture:
+              for entry in original.infolist():
+                  name = entry.filename
+                  if name.startswith("lib/") or re.fullmatch(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))", name, re.IGNORECASE):
+                      continue
+                  fixture.writestr(entry, original.read(entry))
           PY
+            "$build_tools/zipalign" -f 4 "$stripped" "$aligned"
+            keytool -genkeypair -keystore "$keystore" -storepass fixture-only -alias fixture -keyalg RSA -keysize 2048 -dname "CN=Connect-UI-$module" -validity 5
+            "$build_tools/apksigner" sign --ks "$keystore" --ks-pass pass:fixture-only --out "connect-ui-fixture/$module.apk" "$aligned"
+            "$build_tools/apksigner" verify "connect-ui-fixture/$module.apk"
+          done
+          cd provenance && sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: connect-ui-only-apks
@@ -192,6 +201,7 @@ jobs:
           reports = data["packages"]
           assert len(reports) == 2
           assert {p["package"] for p in reports} == {"io.vmosbridge.host", "io.vmosbridge.proxy"}
+          assert (out / "host-signer.txt").read_text() != (out / "proxy-signer.txt").read_text()
           for row in reports:
               module = row["package"].rsplit(".", 1)[1]
               expected = (out / f"{module}-signer.txt").read_text().splitlines()
