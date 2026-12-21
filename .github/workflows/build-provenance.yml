@@ -603,7 +603,7 @@ jobs:
           test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(a shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
           trap 'a shell am force-stop io.vmosbridge.proxy || true' EXIT
-          export VPN_FIXTURE_EVIDENCE="$out"
+          export VPN_FIXTURE_EVIDENCE="$out" PYTHONUNBUFFERED=1
           python3 - <<'PY'
           import os, re, socket, socketserver, struct, subprocess, threading, time, xml.etree.ElementTree as ET
           from pathlib import Path
@@ -728,9 +728,10 @@ jobs:
               mode = "trial" + str(time.monotonic_ns())
               probe_pkg = "io.vmosbridge.testunselected" if unselected else "io.vmosbridge.testpayload"
               port = direct.server_address[1]
-              shell("am","start","-W","-n",probe_pkg+"/io.vmosbridge.testpayload.Probe","--es","fixture_trial",mode,
-                    "--ei","fixture_port",str(port),"--ez","fixture_vpn",str(vpn).lower(),"--ez","fixture_dns",str(dns).lower())
-              until = time.monotonic()+12
+              launch = shell("am","start","-n",probe_pkg+"/io.vmosbridge.testpayload.Probe","--es","fixture_trial",mode,
+                             "--ei","fixture_port",str(port),"--ez","fixture_vpn",str(vpn).lower(),"--ez","fixture_dns",str(dns).lower())
+              assert "Starting:" in launch and "Error:" not in launch, launch
+              until = time.monotonic()+18
               while time.monotonic()<until:
                   log = shell("logcat","-d","-s","VmosPayloadFixture:I","*:S")
                   m = re.findall(r"result="+mode+r":([a-zA-Z-]+)",log)
