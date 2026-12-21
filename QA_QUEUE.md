@@ -15,6 +15,7 @@ Scope: build and test in `fix/apk-build-provenance`. Keep production packages, a
 | BLOCKED | Run inspector on the operating cloud phone | Needs normal Android package installation via an approved transfer path. Do not replace either already installed application; no live signer is claimed. |
 | BLOCKED | Compare the currently installed app with candidate APK | Needs an authorized installed-package readback path. An older GitHub artifact is not installed-device proof. |
 | BLOCKED | Expose new tool in private VMOSADB | App-backed manifest does not configure MCP tools. Needs connector-side discovery/refresh after the correct backend is reachable. |
+| OPEN | Isolated two-package deployment failure test | `host/proxy_deploy.py` currently checks both signatures before writing, but installs the packages sequentially. Existing tests cover preflight rejection, not failure during the second install. Before enabling a live update, verify both-package installation semantics on disposable Android, along with app data and tunnel behavior. Keep production blocked. |
 | BLOCKED | Production update | Only after verified same signing identity, or a separately proved data-preserving migration. Never uninstall the active apps. |
 | BLOCKED | Live app routing, system-wide policy, reconnect tests | Require a disposable instance or an independently verified non-disruptive test path. Existing tests do not prove live HTTPS or VPN routing. |
 
