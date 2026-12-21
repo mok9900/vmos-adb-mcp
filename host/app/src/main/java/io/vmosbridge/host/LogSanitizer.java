@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 /** Minimize credential-bearing Android error lines before returning diagnostic output. */
 final class LogSanitizer {
     private static final Pattern CREDENTIAL = Pattern.compile(
-        "(?i)\\b(?:password|passwd|token|auth[ _-]?token|authorization|proxy[ _-]?authorization|api[ _-]?key|access[ _-]?key|secret|cookie|set[ _-]?cookie)\\b\\s*[\"']?\\s*[:=]"
+        "(?i)\\b(?:control[ _-]?plane[ _-]?(?:api[ _-]?key|tunnel[ _-]?(?:id|token))|(?:openai[ _-]?)?tunnel[ _-]?(?:id|token)|password|passwd|token|auth[ _-]?token|authorization|proxy[ _-]?authorization|api[ _-]?key|access[ _-]?key|secret|cookie|set[ _-]?cookie)\\b\\s*[\"']?\\s*[:=]"
         + "|\\b(?:bearer|basic)\\s+[a-z0-9+/_=.-]{6,}"
         + "|\\b(?:https?|socks5h?)://[^\\s/@]+:[^\\s/@]+@");
     private static final Pattern BEGIN_KEY = Pattern.compile("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----");
