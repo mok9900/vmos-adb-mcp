@@ -468,7 +468,12 @@ jobs:
             <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28" />
             <uses-permission android:name="android.permission.INTERNET" />
             <application android:label="Disposable VMOS probe" android:debuggable="true">
-              <activity android:name=".Probe" android:exported="true" />
+              <activity android:name=".Probe" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
             </application>
           </manifest>
           XML
@@ -664,8 +669,14 @@ jobs:
           print("PROXY_ANDROID_CONSENT_DECLINE_ACCEPT_AND_TUN_TEARDOWN_PASS")
           shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
           tap(label("적용 앱 선택",1)[1])
-          tap(find(lambda n:n.get("package")==pkg
-                             and (n.get("text") or "").endswith("\nio.vmosbridge.testpayload"))[1])
+          try:
+              raw, row = find(lambda n:n.get("package")==pkg and
+                              "io.vmosbridge.testpayload" in (n.get("text") or "").split(), 1)
+              (out/"vpn-selected-app-picker.xml").write_text(raw)
+          except AssertionError:
+              (out/"vpn-selected-app-picker-missing.xml").write_text(ui()[0])
+              raise
+          tap(row)
           tap(app_confirm("android:id/button1")[1])
           tap(label("저장하고 연결",-1)[1])
           await_tun(True)
