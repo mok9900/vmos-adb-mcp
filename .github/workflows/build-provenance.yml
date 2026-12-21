@@ -330,6 +330,7 @@ jobs:
           a shell am instrument -w -e proxy_status deny io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/proxy-status-different-signer.txt
           grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_DIFFERENT_SIGNER_DENIED_PASS connect-ui-evidence/proxy-status-different-signer.txt
+          python3 host/test_connect_network_status_ui.py denied connect-ui-evidence/network-status-denied.xml
       - name: Upgrade the actual Connect fixture while preserving private data
         run: |
           set -euo pipefail
@@ -399,6 +400,8 @@ jobs:
           (out / 'connect-missing-proxy.json').write_text(json.dumps(report, indent=2) + "\n")
           print('CONNECT_MISSING_PROXY_REPORTED_WITHOUT_FINGERPRINT')
           PY
+      - name: Verify Connect reports the missing Network app in its status dialog
+        run: python3 host/test_connect_network_status_ui.py absent connect-ui-evidence/network-status-absent.xml
       - name: Compare Connect signer readback with the two APKs offline
         run: |
           set -euo pipefail
@@ -434,6 +437,7 @@ jobs:
           a shell am instrument -w -e proxy_status allow io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/proxy-status-matching-signer.txt
           grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS connect-ui-evidence/proxy-status-matching-signer.txt
+          python3 host/test_connect_network_status_ui.py allowed connect-ui-evidence/network-status-allowed.xml
       - name: Verify Connect labels missing and stale heartbeat evidence accurately
         run: |
           set -euo pipefail
