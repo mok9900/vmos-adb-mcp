@@ -1,5 +1,6 @@
 """Preflight both VMOS packages before writing to the device; never uninstall."""
 import json, os, pathlib, re, subprocess, tempfile
+from contextlib import suppress
 ADB=["adb","-s","localhost:54231"]
 HOST="io.vmosbridge.host"; PROXY="io.vmosbridge.proxy"
 def run(*a,**kw):return subprocess.run([*ADB,*a],timeout=120,**kw)
@@ -36,13 +37,55 @@ def plan(tmp):
         plans.append((pkg,apk,bool(paths)))
     return plans
 
+def create_session(*extra):
+    response = adb("shell", "pm", "install-create", "-r", *extra)
+    match = re.fullmatch(r"Success: created install session \[([1-9][0-9]*)\]", response)
+    if not match:
+        raise RuntimeError("Android did not return a valid install session ID")
+    return match.group(1)
+
+def write_child(session, apk):
+    size = apk.stat().st_size
+    if size <= 0:
+        raise RuntimeError("Empty APK; install not committed")
+    with apk.open("rb") as source:
+        response = run("shell", "-T", "pm", "install-write", "-S", str(size),
+                       session, "base.apk", "-", stdin=source, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=False, check=True)
+    if response.stdout.decode().strip() != f"Success: streamed {size} bytes":
+        raise RuntimeError("Android did not confirm the staged APK byte count")
+
+def install_pair(plans):
+    sessions = []
+    def create(*extra):
+        session = create_session(*extra)
+        if session in sessions:
+            raise RuntimeError("Android unexpectedly reused an install session ID")
+        sessions.append(session)
+        return session
+
+    committed = False
+    try:
+        parent = create("--multi-package")
+        for _, apk, _ in plans:
+            write_child(create(), apk)
+        if adb("shell", "pm", "install-add-session", parent, *sessions[1:]) != "Success":
+            raise RuntimeError("Android did not attach both APK sessions; no commit attempted")
+        # Commit exactly once. A lost response is ambiguous; do not retry or
+        # fall back to sequential installation.
+        if adb("shell", "pm", "install-commit", parent) != "Success":
+            raise RuntimeError("Atomic install not confirmed; stop and verify both packages")
+        committed = True
+    finally:
+        if not committed:
+            for session in sessions:
+                with suppress(RuntimeError, OSError, subprocess.SubprocessError):
+                    adb("shell", "pm", "install-abandon", session)
+
 def deploy():
     with tempfile.TemporaryDirectory() as tmp:
-        plans=plan(tmp)
-    for pkg,apk,installed in plans:
-        args=["install","-r"] if installed else ["install"]
-        adb(*args,str(apk))
-        print("Package installed:",pkg)
+        plans = plan(tmp)
+    install_pair(plans)
     if not plans[-1][2]:
         provision()
     launch()
