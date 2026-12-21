@@ -615,7 +615,7 @@ jobs:
                               socket.setSoTimeout(4500);
                               socket.getOutputStream().write("vmos-ci-payload-v1\n".getBytes(StandardCharsets.US_ASCII));
                               String reply = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
-                              if ("direct-ok".equals(reply)||"tunneled-ok".equals(reply)) report = reply;
+                              if ("direct-ok".equals(reply)||"tunneled-ok".equals(reply)||"http-tunneled-ok".equals(reply)) report = reply;
                           } catch (IOException e) { report = e.getClass().getSimpleName(); }
                       }
                       Log.i("VmosPayloadFixture", "result=" + which + ":" + report);
@@ -759,7 +759,27 @@ jobs:
           class AuthSocks(Socks):
               auth_required = True
           auth_proxy = FixtureServer(("127.0.0.1",0), AuthSocks)
-          for server in (direct,proxy,auth_proxy):
+          http_seen = threading.Event()
+          class HttpConnect(socketserver.BaseRequestHandler):
+              def handle(self):
+                  c = self.request
+                  c.settimeout(4)
+                  try:
+                      header = bytearray()
+                      while not header.endswith(b"\r\n\r\n") and len(header)<4096:
+                          header.extend(take(c,1))
+                      request = bytes(header).split(b"\r\n",1)[0].split()
+                      target = f"192.0.2.19:{direct.server_address[1]}".encode()
+                      if len(request)!=3 or request[:2] != [b"CONNECT",target] or not request[2].startswith(b"HTTP/1."):
+                          c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                          return
+                      c.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                      if take(c,len(marker)) == marker:
+                          http_seen.set()
+                          c.sendall(b"http-tunneled-ok\n")
+                  except (OSError, EOFError): pass
+          http_proxy = FixtureServer(("127.0.0.1",0), HttpConnect)
+          for server in (direct,proxy,auth_proxy,http_proxy):
               threading.Thread(target=server.serve_forever,daemon=True).start()
           def payload(excluded=False):
               command = ["adb","-s","emulator-5554","shell","-T"]
@@ -836,15 +856,17 @@ jobs:
           tap(label("연결 중지",-1)[1])
           await_tun(False)
           print("PROXY_SELECTED_APP_PAYLOAD_AND_UNSELECTED_DIRECT_PASS")
-          def use_fixture_password(password):
+          def use_fixture_endpoint(endpoint):
               shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
               tap(label("프록시 정보 한 번에 입력",1)[1])
               tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
                                   and n.get("password")=="true")[1])
-              shell("input","text",f"{alias}:{auth_proxy.server_address[1]}:fixtureuser:{password}")
+              shell("input","text",endpoint)
               tap(app_confirm("android:id/button1")[1])
               tap(label("저장하고 연결",-1)[1])
               await_tun(True)
+          def use_fixture_password(password):
+              use_fixture_endpoint(f"{alias}:{auth_proxy.server_address[1]}:fixtureuser:{password}")
           def stop_fixture_vpn():
               shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
               tap(label("연결 중지",-1)[1])
@@ -868,6 +890,15 @@ jobs:
           stop_fixture_vpn()
           (out/"proxy-virtual-dns-results.txt").write_text("reserved_domain_forwarded_to_socks5=true\npayload_returned=true\n")
           print("PROXY_NATIVE_VIRTUAL_DNS_RESERVED_DOMAIN_PAYLOAD_PASS")
+          shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
+          tap(label("SOCKS5",1)[1])
+          tap(label("HTTP CONNECT")[1])
+          use_fixture_endpoint(f"{alias}:{http_proxy.server_address[1]}")
+          http_result = ordinary(vpn=True)
+          assert http_seen.is_set() and http_result == b"http-tunneled-ok", f"HTTP CONNECT payload: {http_result!r}"
+          stop_fixture_vpn()
+          (out/"proxy-native-http.txt").write_text("controlled_connect_request_seen=true\npayload_returned=true\n")
+          print("PROXY_NATIVE_HTTP_CONNECT_PAYLOAD_PASS")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
