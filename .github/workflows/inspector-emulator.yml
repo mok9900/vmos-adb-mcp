@@ -73,12 +73,14 @@ jobs:
           "$signer" sign --ks "$work/other.p12" --ks-pass pass:fixture-only --out "$work/host-other.apk" "$work/host-unsigned.apk"
           adb -s emulator-5554 shell "run-as io.vmosbridge.host sh -c 'echo preserve_me > signing-fixture-marker'"
           adb -s emulator-5554 install -r "$work/host.apk"
-          test "$(adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r')" = preserve_me
+          adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r' > "$out/after-same-signer.txt"
+          test "$(cat "$out/after-same-signer.txt")" = preserve_me
           if adb -s emulator-5554 install -r "$work/host-other.apk" > "$out/rejected-update.txt" 2>&1; then
             echo 'Unexpectedly installed mismatched signer'; exit 1
           fi
           grep -F INSTALL_FAILED_UPDATE_INCOMPATIBLE "$out/rejected-update.txt"
-          test "$(adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r')" = preserve_me
+          adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r' > "$out/after-rejected-signer.txt"
+          test "$(cat "$out/after-rejected-signer.txt")" = preserve_me
           adb -s emulator-5554 install host/inspector/build/outputs/apk/debug/inspector-debug.apk
           adb -s emulator-5554 shell am start -W -n io.vmosbridge.inspect/io.vmosbridge.host.InspectorActivity
           adb -s emulator-5554 shell uiautomator dump /sdcard/window.xml
@@ -108,3 +110,29 @@ jobs:
           path: |
             emulator-evidence/
             ${{ runner.temp }}/vmos-emulator.log
+
+  evaluate-evidence:
+    needs: isolated
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vmos-inspector-emulator-evidence
+          path: fixture-evidence
+      - name: Verify evidence, then reject a tampered fixture copy
+        run: |
+          set -euo pipefail
+          python3 host/evaluate_inspector_evidence.py --evidence-root fixture-evidence --head "$GITHUB_SHA" --output readiness.json
+          cp -a fixture-evidence "${RUNNER_TEMP}/tampered-fixture"
+          find "${RUNNER_TEMP}/tampered-fixture" -name 'after-rejected-signer.txt' -type f -exec sh -c 'printf "%s\n" missing-data > "$1"' sh {} \;
+          if python3 host/evaluate_inspector_evidence.py --evidence-root "${RUNNER_TEMP}/tampered-fixture" --head "$GITHUB_SHA" --output "${RUNNER_TEMP}/unexpected.json"; then
+            echo 'Corrupted fixture evidence was incorrectly accepted'; exit 1
+          fi
+          test ! -e "${RUNNER_TEMP}/unexpected.json"
+          echo 'TAMPERED_EVIDENCE_REJECTED'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-disposable-readiness
+          path: readiness.json
+          if-no-files-found: error
