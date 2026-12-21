@@ -6,7 +6,7 @@ permissions:
   contents: read
 concurrency:
   group: vmos-build-provenance
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   integration:
     runs-on: ubuntu-latest
@@ -47,6 +47,8 @@ jobs:
           test -n "$so"
           mkdir -p proxy/app/src/main/jniLibs/arm64-v8a
           cp "$so" proxy/app/src/main/jniLibs/arm64-v8a/
+      - name: Run proxy loopback handshake tests
+        run: gradle -p proxy :app:testDebugUnitTest --no-daemon
       - name: Compile both APKs
         run: |
           gradle -p host :app:assembleDebug --no-daemon
@@ -56,11 +58,14 @@ jobs:
           set -euo pipefail
           aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
           test -x "$aapt2"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -x "$apksigner"
           mkdir -p provenance
           for module in host proxy; do
             apk="$module/app/build/outputs/apk/debug/app-debug.apk"
             "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/$module-resources.txt"
             grep -A 4 'string/vmos_source_build' "$RUNNER_TEMP/$module-resources.txt" | grep -F "$GITHUB_SHA"
+            "$apksigner" verify --print-certs "$apk" | grep -E "^Signer #[0-9]+ certificate SHA-256 digest: " | tee "provenance/$module-SIGNER-SHA256.txt"
             cp "$apk" "provenance/$module-debug.apk"
           done
           cd provenance
