@@ -520,9 +520,9 @@ jobs:
           a shell "log -p e -t $tag 'fixture-network-open'"
           a shell "log -p e -t $tag 'Authorization: Bearer fixture.android.token'"
           a shell "log -p e -t $tag 'proxy-password=fixture-android-password'"
-          a shell "log -p e -t $tag '-----BEGIN PRIVATE KEY-----'"
+          a shell "log -p e -t $tag 'fixture -----BEGIN PRIVATE KEY-----'"
           a shell "log -p e -t $tag 'fixture-android-key-body'"
-          a shell "log -p e -t $tag '-----END PRIVATE KEY-----'"
+          a shell "log -p e -t $tag 'fixture -----END PRIVATE KEY-----'"
           a shell "log -p e -t $tag 'fixture-retry-pending'"
           a shell "logcat -d -v threadtime '$tag:E' '*:S'" > "$work/raw.txt"
           cat > "$work/DeviceLogcatSmoke.java" <<'JAVA'
