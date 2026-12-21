@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
   super.onCreate(b);design=new Design(this);LinearLayout root=design.root();
   design.text(root,"VMOS Network",27,Design.INK,true);
   design.text(root,"앱별 네트워크 관리",14,Design.MUTED,false);
+  design.text(root,"소스 빌드: "+getString(R.string.vmos_source_build),12,Design.MUTED,false);
   LinearLayout summary=design.card(root);
   design.text(summary,"프록시 상태",13,Design.MUTED,true);
   state=design.text(summary,"연결 중지됨",23,Design.INK,true);
