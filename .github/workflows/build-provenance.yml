@@ -407,6 +407,63 @@ jobs:
           a pull /sdcard/proxy-native-home.xml "$out/proxy-native-home.xml"
           grep -F 'package="io.vmosbridge.proxy"' "$out/proxy-native-home.xml" >/dev/null
           echo 'PROXY_X86_NATIVE_FIXTURE_INSTALLED_VPN_NOT_STARTED'
+      - name: Build a disposable ordinary-UID payload probe
+        run: |
+          set -euo pipefail
+          adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r' | grep -Fx 1
+          work="$(mktemp -d)"
+          bt="$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)")"
+          jar="$(find "$ANDROID_HOME/platforms" -type f -name android.jar | sort -V | tail -1)"
+          test -f "$jar"
+          mkdir -p "$work/classes" "$work/dex"
+          cat > "$work/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.vmosbridge.testpayload">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28" />
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application android:label="Disposable VMOS probe" android:debuggable="true">
+              <activity android:name=".Probe" android:exported="true" />
+            </application>
+          </manifest>
+          XML
+          cat > "$work/Probe.java" <<'JAVA'
+          package io.vmosbridge.testpayload;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.util.Log;
+          import java.io.*;
+          import java.net.*;
+          import java.nio.charset.StandardCharsets;
+          public final class Probe extends Activity {
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  final int port = getIntent().getIntExtra("fixture_port",0);
+                  final boolean vpn = getIntent().getBooleanExtra("fixture_vpn",false);
+                  final String which = vpn ? "ordinary_vpn" : "ordinary_direct";
+                  new Thread(() -> {
+                      String report = "ERROR";
+                      if (port > 0 && port < 65536) {
+                          try (Socket socket = new Socket()) {
+                              socket.connect(new InetSocketAddress(vpn ? "192.0.2.19" : "10.0.2.2", port), 4500);
+                              socket.setSoTimeout(4500);
+                              socket.getOutputStream().write("vmos-ci-payload-v1\n".getBytes(StandardCharsets.US_ASCII));
+                              String reply = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+                              if ("direct-ok".equals(reply)||"tunneled-ok".equals(reply)) report = reply;
+                          } catch (IOException e) { report = e.getClass().getSimpleName(); }
+                      }
+                      Log.i("VmosPayloadFixture", "result=" + which + ":" + report);
+                      runOnUiThread(this::finish);
+                  },"fixture-payload").start();
+              }
+          }
+          JAVA
+          javac -source 8 -target 8 -classpath "$jar" -d "$work/classes" "$work/Probe.java"
+          "$bt/d8" --min-api 23 --lib "$jar" --output "$work/dex" "$work/classes/io/vmosbridge/testpayload/Probe.class"
+          "$bt/aapt2" link -I "$jar" --manifest "$work/AndroidManifest.xml" -o "$work/unsigned.apk"
+          ( cd "$work/dex" && zip -q "$work/unsigned.apk" classes.dex )
+          "$bt/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"
+          keytool -genkeypair -keystore "$work/test.p12" -storepass fixture-only -alias fixture -keyalg RSA -keysize 2048 -dname 'CN=Disposable VMOS probe' -validity 5
+          "$bt/apksigner" sign --ks "$work/test.p12" --ks-pass pass:fixture-only --out "$work/probe.apk" "$work/aligned.apk"
+          adb -s emulator-5554 install --no-incremental "$work/probe.apk"
       - name: Exercise Android VPN consent, IPv4 TUN lifecycle and isolated SOCKS5 payload
         run: |
           set -euo pipefail
@@ -491,7 +548,7 @@ jobs:
                       if take(c,4) != b"\5\1\0\1": return
                       host = socket.inet_ntoa(take(c,4))
                       port = struct.unpack("!H",take(c,2))[0]
-                      if (host,port) != (alias,direct.server_address[1]):
+                      if (host,port) != ("192.0.2.19",direct.server_address[1]):
                           c.sendall(b"\5\2\0\1" + bytes(6))
                           return
                       c.sendall(b"\5\0\0\1" + bytes(6))
@@ -506,8 +563,20 @@ jobs:
               result = subprocess.run(command + ["toybox","nc","-w","5",alias,str(direct.server_address[1])],
                                       input=marker, capture_output=True, timeout=12, check=True)
               return result.stdout.strip()
+          def ordinary(vpn=False):
+              mode = "ordinary_vpn" if vpn else "ordinary_direct"
+              port = direct.server_address[1]
+              shell("am","start","-W","-n","io.vmosbridge.testpayload/.Probe",
+                    "--ei","fixture_port",str(port),"--ez","fixture_vpn",str(vpn).lower())
+              until = time.monotonic()+12
+              while time.monotonic()<until:
+                  log = shell("logcat","-d","-s","VmosPayloadFixture:I","*:S")
+                  m = re.findall(r"result="+mode+r":([a-zA-Z-]+)",log)
+                  if m: return m[-1].encode()
+                  time.sleep(0.4)
+              raise AssertionError("No result from ordinary app probe")
           assert not tun_state()
-          assert payload() == b"direct-ok", "Baseline direct fixture failed"
+          assert ordinary() == b"direct-ok", "Baseline direct fixture failed"
           tap(label("프록시 정보 한 번에 입력",1)[1])
           tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
                               and n.get("password")=="true")[1])
@@ -527,8 +596,10 @@ jobs:
           time.sleep(2)
           assert tun_state(), "VPN did not remain attached"
           (out/"proxy-tun-established.txt").write_text(shell("ip","-4","addr","show"))
-          actual = payload()
+          actual = ordinary(vpn=True)
+          print("Ordinary app result:", actual.decode())
           excluded_actual = payload(excluded=True)
+          print("Excluded Connect UID result:", excluded_actual.decode())
           (out/"proxy-traffic-paths.txt").write_bytes(actual + b"\n" + excluded_actual + b"\n")
           assert actual == b"tunneled-ok", "Ordinary payload did not traverse SOCKS5"
           assert excluded_actual == b"direct-ok", "Protected Connect UID did not bypass the VPN"
