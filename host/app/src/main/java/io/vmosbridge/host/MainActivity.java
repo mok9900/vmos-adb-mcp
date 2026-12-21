@@ -75,10 +75,26 @@ public final class MainActivity extends Activity {
         catch (Exception error) {details="서명 정보를 읽을 수 없습니다: "+error.getClass().getSimpleName();}
         new AlertDialog.Builder(this).setTitle("앱 공개 서명 정보").setMessage(details).setPositiveButton("닫기",null).show();
     }
-    private void openDiagnostics(){
+    private String displayedStatus(boolean enabled){
         String code=prefs.getString("status","STOPPED");
+        return !enabled&&!code.startsWith("CONFIG_FAILED") ? "STOPPED" : code;
+    }
+    private boolean heartbeatStale(boolean enabled,String code){
+        if(!enabled)return false;
+        long stamp=prefs.getLong("status_time",0);
+        if(stamp==0)return code.equals("NATIVE_TUNNEL_READY");
+        long age=System.currentTimeMillis()-stamp;
+        return age<0||age>90000;
+    }
+    private void openDiagnostics(){
+        boolean enabled=prefs.getBoolean("enabled",false);
+        String code=displayedStatus(enabled);
         String last=prefs.getString("diagnostic","-");
-        new AlertDialog.Builder(this).setTitle("기술 정보").setMessage("서비스: OpenAI Tunnel / MCP\n상태 코드: "+code+"\n최근 진단: "+last+"\n재시도 횟수: "+prefs.getInt("retry_count",0)+"\n버전: "+getPackageVersion()+"\n소스 빌드: "+getString(R.string.vmos_source_build)+"\n인증 정보는 표시하지 않습니다.").setPositiveButton("닫기",null).show();
+        boolean stale=heartbeatStale(enabled,code);
+        String display=stale ? "현재 연결 미확인 (마지막 상태: "+code+")" : code;
+        long stamp=prefs.getLong("status_time",0);
+        String checked=stamp>0?android.text.format.DateFormat.format("MM.dd HH:mm:ss",stamp).toString():"확인 기록 없음";
+        new AlertDialog.Builder(this).setTitle("기술 정보").setMessage("서비스: OpenAI Tunnel / MCP\n상태: "+display+"\n마지막 상태 확인: "+checked+"\n최근 진단: "+last+"\n재시도 횟수: "+prefs.getInt("retry_count",0)+"\n버전: "+getPackageVersion()+"\n소스 빌드: "+getString(R.string.vmos_source_build)+"\n인증 정보는 표시하지 않습니다.").setPositiveButton("닫기",null).show();
     }
     private void openSettings(){
         ScrollView scroll=new ScrollView(this);
@@ -117,14 +133,12 @@ public final class MainActivity extends Activity {
     private void refresh(){
         boolean configured=new File(getFilesDir(),"config.enc").isFile()||new File(getFilesDir(),"bootstrap.json").isFile();
         boolean enabled=prefs.getBoolean("enabled",false);
-        String code=prefs.getString("status","STOPPED");
-        if(!enabled&&!code.startsWith("CONFIG_FAILED"))code="STOPPED";
-        long stamp=prefs.getLong("status_time",0);
-        boolean stale=enabled&&stamp>0&&System.currentTimeMillis()-stamp>90000;
+        String code=displayedStatus(enabled);
+        boolean stale=heartbeatStale(enabled,code);
         update(badge,stale?"상태 확인 필요":HostStatus.title(code,configured));
         badge.setTextColor(code.equals("NATIVE_TUNNEL_READY")&&!stale?Design.GREEN:stale||code.startsWith("HOST_RETRY")||code.startsWith("CONFIG_FAILED")?Design.AMBER:Design.INK);
         update(guide,stale?"최근 연결 상태를 확인하지 못했습니다. 다시 연결을 눌러 주세요.":HostStatus.guide(code,configured));
-        update(phase,enabled?HostStatus.phase(code):"");
+        update(phase,stale?"이전 연결 상태만 저장되어 있습니다.":enabled?HostStatus.phase(code):"");
         long last=prefs.getLong("last_connected_at",0);
         update(lastConnection,last>0?"최근 연결  "+android.text.format.DateFormat.format("MM.dd HH:mm",last):"최근 연결 기록 없음");
         update(configState,configured?"연결 정보 저장됨":"연결 설정이 필요합니다.");
