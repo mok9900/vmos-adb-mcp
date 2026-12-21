@@ -77,6 +77,7 @@ final class McpServer extends NanoHTTPD {
     private JSONArray tools()throws JSONException{
         return new JSONArray()
             .put(tool("device_info","Read this VMOS Android device information."))
+            .put(tool("package_identity","Read version and public signing fingerprints for VMOS Connect and VMOS Network only; no ADB or user data."))
             .put(screenTool())
             .put(tool("tap","Tap screen coordinates.","x","integer","y","integer"))
             .put(tool("swipe","Swipe screen coordinates with duration in ms.","x1","integer","y1","integer","x2","integer","y2","integer","duration_ms","integer"))
@@ -107,6 +108,7 @@ final class McpServer extends NanoHTTPD {
             .put(tool("proxy_set_enabled","Start or stop proxy routing for the saved app selection. Does not bypass Android VPN approval.","enabled","boolean"));
     }
     private JSONObject call(String name,JSONObject a)throws Exception{
+        if(name.equals("package_identity")) return text(PackageIdentity.all(context).toString());
         synchronized(lock){
             if(name.startsWith("proxy_")||name.equals("socks5_test")||name.equals("http_proxy_test"))return proxyControl(name,a);
             LocalAdb adb=LocalAdb.get(context);
