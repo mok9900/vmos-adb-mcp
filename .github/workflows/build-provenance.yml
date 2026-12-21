@@ -672,7 +672,7 @@ jobs:
           trap 'a shell am force-stop io.vmosbridge.proxy || true' EXIT
           export VPN_FIXTURE_EVIDENCE="$out" PYTHONUNBUFFERED=1
           python3 - <<'PY'
-          import os, re, socket, socketserver, struct, subprocess, threading, time, xml.etree.ElementTree as ET
+          import json, os, re, socket, socketserver, struct, subprocess, threading, time, xml.etree.ElementTree as ET
           from pathlib import Path
           out = Path(os.environ["VPN_FIXTURE_EVIDENCE"])
           pkg = "io.vmosbridge.proxy"
@@ -880,13 +880,15 @@ jobs:
           tap(label("연결 중지",-1)[1])
           await_tun(False)
           print("PROXY_SELECTED_APP_PAYLOAD_AND_UNSELECTED_DIRECT_PASS")
-          def use_fixture_endpoint(endpoint):
+          def enter_fixture_endpoint(endpoint):
               shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
               tap(label("프록시 정보 한 번에 입력",1)[1])
               tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
                                   and n.get("password")=="true")[1])
               shell("input","text",endpoint)
               tap(app_confirm("android:id/button1")[1])
+          def use_fixture_endpoint(endpoint):
+              enter_fixture_endpoint(endpoint)
               tap(label("저장하고 연결",-1)[1])
               await_tun(True)
           def use_fixture_password(password):
@@ -914,6 +916,26 @@ jobs:
           stop_fixture_vpn()
           (out/"proxy-virtual-dns-results.txt").write_text("reserved_domain_forwarded_to_socks5=true\npayload_returned=true\n")
           print("PROXY_NATIVE_VIRTUAL_DNS_RESERVED_DOMAIN_PAYLOAD_PASS")
+          def inspect_saved_proxy(password):
+              assert not tun_state(), "Diagnostic should start with no VPN"
+              enter_fixture_endpoint(f"{alias}:{auth_proxy.server_address[1]}:fixtureuser:{password}")
+              tap(label("설정 저장",1)[1])
+              tap(label("저장된 프록시 연결 검사",-1)[1])
+              _, node = find(lambda n:n.get("package")==pkg and (n.get("text") or "").lstrip().startswith("{"))
+              report=json.loads(node.get("text"))
+              assert not tun_state(), "Diagnostic must not change VPN routing"
+              assert not any(value in node.get("text") for value in ("fixtureuser","fixturegood","fixturewrong"))
+              tap(app_confirm("android:id/button1")[1])
+              return report
+          diagnostic_bad = inspect_saved_proxy("fixturewrong")
+          diagnostic_good = inspect_saved_proxy("fixturegood")
+          assert diagnostic_bad["failed_stage"] == "AUTH" and diagnostic_bad["auth_status"] == "rejected"
+          assert diagnostic_good["failed_stage"] == "CONNECT" and diagnostic_good["auth_status"] == "credentials_verified"
+          assert diagnostic_bad["tcp"] and diagnostic_good["tcp"]
+          assert not diagnostic_bad["ok"] and not diagnostic_good["ok"]
+          assert not diagnostic_bad.get("tls") and not diagnostic_good.get("tls")
+          (out/"proxy-diagnostic-dialog.json").write_text(json.dumps({"rejected": diagnostic_bad, "verified_no_connect": diagnostic_good},indent=2)+"\n")
+          print("ANDROID_PROXY_DIAGNOSTIC_AUTH_STAGE_AND_NO_VPN_CHANGE_PASS")
           shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
           tap(label("SOCKS5",1)[1])
           tap(label("HTTP CONNECT")[1])
