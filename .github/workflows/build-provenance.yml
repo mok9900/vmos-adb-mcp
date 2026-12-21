@@ -167,7 +167,10 @@ jobs:
           test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
           verifier="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
           for module in host proxy; do
-            "$verifier" verify --print-certs "connect-ui-fixture/$module.apk" | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' > "$out/$module-signer.txt"
+            "$verifier" verify --print-certs "connect-ui-fixture/$module.apk" > "$out/$module-apksigner.txt"
+            grep -Ei '^(V[0-9.]+ )?Signer( #[0-9]+)?:? certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}[[:space:]]*$' "$out/$module-apksigner.txt" \
+              | awk '{print tolower($NF)}' | sort -u > "$out/$module-signer.txt"
+            test -s "$out/$module-signer.txt"
             a install --no-incremental "connect-ui-fixture/$module.apk"
           done
           a shell am start -W -n io.vmosbridge.host/.MainActivity
