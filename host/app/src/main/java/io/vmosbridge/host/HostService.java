@@ -113,7 +113,7 @@ public final class HostService extends Service {
                 }
                 if(running.get()&&!reconnectRequested)status("TUNNEL_PROCESS_EXITED");
             }catch(InterruptedException e){break;}
-            catch(Exception e){status("HOST_RETRY_"+stage+"_"+e.getClass().getSimpleName()); String diag=stage+" "+diagnostic(e);getSharedPreferences("host",0).edit().putString("diagnostic",diag).putInt("retry_count",getSharedPreferences("host",0).getInt("retry_count",0)+1).apply();Log.i(TAG,"HOST_DIAGNOSTIC "+diag); try{LocalAdb.get(this).disconnect();}catch(Exception ignored){}}
+            catch(Exception e){status("HOST_RETRY_"+stage+"_"+e.getClass().getSimpleName()); String diag=stage+" "+HostFailureDiagnostic.select(stage,diagnostic(e),networkDiagnostic);getSharedPreferences("host",0).edit().putString("diagnostic",diag).putInt("retry_count",getSharedPreferences("host",0).getInt("retry_count",0)+1).apply();Log.i(TAG,"HOST_DIAGNOSTIC "+diag); try{LocalAdb.get(this).disconnect();}catch(Exception ignored){}}
             finally{cleanup();}
             if(running.get()&&!reconnectRequested)try{for(long t=0;t<delay*4&&running.get()&&!reconnectRequested;t++)Thread.sleep(250);delay=Math.min(60,delay*2);}catch(InterruptedException e){break;}
         }
@@ -136,11 +136,11 @@ public final class HostService extends Service {
         if(lower.contains("connection refused"))return "CONNECTION_REFUSED";
         if(lower.contains("cleartext"))return "CLEARTEXT_BLOCKED";
         if(lower.contains("address already in use"))return "ADDRESS_IN_USE";
+        if(lower.contains("tunnel readiness"))return "TUNNEL_NOT_READY";
         if(lower.contains("timeout")||lower.contains("timed out"))return "TIMEOUT";
         if(lower.contains("local mcp failed"))return "MCP_TOOL_ERROR";
         if(lower.contains("local screenshot failed"))return "SCREENSHOT_TOOL_ERROR";
         if(lower.contains("native executable"))return "BINARY_EXEC_FAILED";
-        if(lower.contains("tunnel readiness"))return "TUNNEL_NOT_READY";
         StackTraceElement[] st=e.getStackTrace();return e.getClass().getSimpleName()+(st.length>0?" at "+st[0].getClassName()+"."+st[0].getMethodName()+":"+st[0].getLineNumber():"");
     }
     private boolean controlPlaneHealthy(int port){
