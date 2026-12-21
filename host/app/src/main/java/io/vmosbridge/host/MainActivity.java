@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
         configState=design.text(settings,"",13,Design.MUTED,false);
         settingsButton=design.button(settings,"연결 설정",false,this::openSettings);
         design.button(settings,"기술 정보",false,this::openDiagnostics);
+        design.button(settings,"앱 서명 확인",false,this::openPackageIdentity);
         LinearLayout extras=design.card(root);
         design.text(extras,"입력 및 기기",17,Design.INK,true);
         design.button(extras,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
@@ -68,6 +69,12 @@ public final class MainActivity extends Activity {
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return "확인 불가"; }
     }
 
+    private void openPackageIdentity(){
+        String details;
+        try {details=PackageIdentity.all(this).toString(2);}
+        catch (Exception error) {details="서명 정보를 읽을 수 없습니다: "+error.getClass().getSimpleName();}
+        new AlertDialog.Builder(this).setTitle("앱 공개 서명 정보").setMessage(details).setPositiveButton("닫기",null).show();
+    }
     private void openDiagnostics(){
         String code=prefs.getString("status","STOPPED");
         String last=prefs.getString("diagnostic","-");
