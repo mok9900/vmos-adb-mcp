@@ -438,7 +438,7 @@ jobs:
                   super.onCreate(state);
                   final int port = getIntent().getIntExtra("fixture_port",0);
                   final boolean vpn = getIntent().getBooleanExtra("fixture_vpn",false);
-                  final String which = vpn ? "ordinary_vpn" : "ordinary_direct";
+                  final String which = getIntent().getStringExtra("fixture_trial");
                   new Thread(() -> {
                       String report = "ERROR";
                       if (port > 0 && port < 65536) {
@@ -464,6 +464,12 @@ jobs:
           keytool -genkeypair -keystore "$work/test.p12" -storepass fixture-only -alias fixture -keyalg RSA -keysize 2048 -dname 'CN=Disposable VMOS probe' -validity 5
           "$bt/apksigner" sign --ks "$work/test.p12" --ks-pass pass:fixture-only --out "$work/probe.apk" "$work/aligned.apk"
           adb -s emulator-5554 install --no-incremental "$work/probe.apk"
+          sed 's/package="io.vmosbridge.testpayload"/package="io.vmosbridge.testunselected"/; s/android:name=".Probe"/android:name="io.vmosbridge.testpayload.Probe"/; s/Disposable VMOS probe/Disposable unselected probe/' "$work/AndroidManifest.xml" > "$work/AndroidManifestSecond.xml"
+          "$bt/aapt2" link -I "$jar" --manifest "$work/AndroidManifestSecond.xml" -o "$work/unselected-unsigned.apk"
+          ( cd "$work/dex" && zip -q "$work/unselected-unsigned.apk" classes.dex )
+          "$bt/zipalign" -f 4 "$work/unselected-unsigned.apk" "$work/unselected-aligned.apk"
+          "$bt/apksigner" sign --ks "$work/test.p12" --ks-pass pass:fixture-only --out "$work/unselected.apk" "$work/unselected-aligned.apk"
+          adb -s emulator-5554 install --no-incremental "$work/unselected.apk"
       - name: Exercise Android VPN consent, IPv4 TUN lifecycle and isolated SOCKS5 payload
         run: |
           set -euo pipefail
@@ -563,10 +569,11 @@ jobs:
               result = subprocess.run(command + ["toybox","nc","-w","5",alias,str(direct.server_address[1])],
                                       input=marker, capture_output=True, timeout=12, check=True)
               return result.stdout.strip()
-          def ordinary(vpn=False):
-              mode = "ordinary_vpn" if vpn else "ordinary_direct"
+          def ordinary(vpn=False, unselected=False):
+              mode = "trial" + str(time.monotonic_ns())
+              probe_pkg = "io.vmosbridge.testunselected" if unselected else "io.vmosbridge.testpayload"
               port = direct.server_address[1]
-              shell("am","start","-W","-n","io.vmosbridge.testpayload/.Probe",
+              shell("am","start","-W","-n",probe_pkg+"/io.vmosbridge.testpayload.Probe","--es","fixture_trial",mode,
                     "--ei","fixture_port",str(port),"--ez","fixture_vpn",str(vpn).lower())
               until = time.monotonic()+12
               while time.monotonic()<until:
@@ -608,6 +615,22 @@ jobs:
           await_tun(False)
           (out/"proxy-tun-stopped.txt").write_text(shell("ip","-4","addr","show"))
           print("PROXY_ANDROID_CONSENT_DECLINE_ACCEPT_AND_TUN_TEARDOWN_PASS")
+          shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
+          tap(label("적용 앱 선택",1)[1])
+          tap(find(lambda n:n.get("package")==pkg
+                             and (n.get("text") or "").endswith("\nio.vmosbridge.testpayload"))[1])
+          tap(app_confirm("android:id/button1")[1])
+          tap(label("저장하고 연결",-1)[1])
+          await_tun(True)
+          selected_result = ordinary(vpn=True)
+          unselected_result = ordinary(unselected=True)
+          (out/"proxy-selected-app-paths.txt").write_bytes(selected_result + b"\n"+unselected_result + b"\n")
+          assert selected_result == b"tunneled-ok", f"Selected app path: {selected_result!r}"
+          assert unselected_result == b"direct-ok", f"Unselected app path: {unselected_result!r}"
+          shell("am","start","-W","-n","io.vmosbridge.proxy/.MainActivity")
+          tap(label("연결 중지",-1)[1])
+          await_tun(False)
+          print("PROXY_SELECTED_APP_PAYLOAD_AND_UNSELECTED_DIRECT_PASS")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
