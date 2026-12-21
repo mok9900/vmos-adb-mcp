@@ -65,7 +65,8 @@ jobs:
             apk="$module/app/build/outputs/apk/debug/app-debug.apk"
             "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/$module-resources.txt"
             grep -A 4 'string/vmos_source_build' "$RUNNER_TEMP/$module-resources.txt" | grep -F "$GITHUB_SHA"
-            "$apksigner" verify --print-certs "$apk" | grep -E "^Signer #[0-9]+ certificate SHA-256 digest: " | tee "provenance/$module-SIGNER-SHA256.txt"
+            "$apksigner" verify --verbose --print-certs "$apk" | tee "provenance/$module-SIGNATURE-VERIFICATION.txt"
+            grep -Ei 'certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}' "provenance/$module-SIGNATURE-VERIFICATION.txt" > "provenance/$module-SIGNER-SHA256.txt"
             cp "$apk" "provenance/$module-debug.apk"
           done
           cd provenance
