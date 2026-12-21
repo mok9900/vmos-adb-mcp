@@ -173,7 +173,11 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
           test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
           avdmanager="$(dirname "$sdkmanager")/avdmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          sdklog="$RUNNER_TEMP/android-sdk-install.log"
+          if ! "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64' 2>&1 | tee "$sdklog"; then
+            grep -qi 'Premature EOF' "$sdklog" || exit 1
+            "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          fi
           test -x "$ANDROID_HOME/platform-tools/adb"
           test -x "$ANDROID_HOME/emulator/emulator"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
@@ -392,6 +396,70 @@ jobs:
           assert negative["production_update_authorized"] is False
           print("CONNECT_PUBLIC_SIGNER_OFFLINE_COMPARISON_PASS")
           PY
+      - name: Verify Connect labels missing and stale heartbeat evidence accurately
+        run: |
+          set -euo pipefail
+          test "$(adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          python3 - <<'PY'
+          import re, subprocess, time, xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = Path("connect-ui-evidence")
+          root.mkdir(exist_ok=True)
+          pkg = "io.vmosbridge.host"
+          def shell(*args, inp=None):
+              p = subprocess.run(["adb","-s","emulator-5554","shell","-T",*args],
+                                 input=inp, text=True, capture_output=True, check=True, timeout=30)
+              return p.stdout
+          assert shell("run-as "+pkg+" sh -c 'test ! -f files/config.enc && test ! -f files/bootstrap.json; echo $?'").strip() == "0"
+          def dump():
+              shell("uiautomator","dump","/sdcard/connect-heartbeat.xml")
+              raw = shell("cat","/sdcard/connect-heartbeat.xml").strip()
+              return raw, [n.attrib for n in ET.fromstring(raw).iter("node") if n.get("package")==pkg]
+          def read_snap(case, stamp, stale, enabled=True):
+              shell("am","force-stop",pkg)
+              part = f'<long name="status_time" value="{stamp}"/>' if stamp is not None else ""
+              prefs = ('<?xml version="1.0" encoding="utf-8" standalone="yes" ?>'
+                       f'<map><boolean name="enabled" value="{str(enabled).lower()}"/>'
+                       '<string name="status">NATIVE_TUNNEL_READY</string>'+part+'</map>')
+              shell("run-as "+pkg+" sh -c 'mkdir -p shared_prefs && cat > shared_prefs/host.xml'",inp=prefs)
+              assert "Status: ok" in shell("am","start","-W","-n",pkg+"/.MainActivity")
+              raw,nodes = dump()
+              (root/f"heartbeat-{case}-main.xml").write_text(raw)
+              strings = {n.get("text") for n in nodes}
+              if stale:
+                  assert "상태 확인 필요" in strings
+                  assert "이전 연결 상태만 저장되어 있습니다." in strings
+                  assert not any("보안 연결 정상" in (s or "") for s in strings)
+              elif enabled:
+                  assert "연결 완료" in strings
+                  assert any("보안 연결 정상" in (s or "") for s in strings)
+              else:
+                  assert "연결 완료" not in strings
+                  assert "상태 확인 필요" not in strings
+              w,h = map(int,re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1])
+              for _ in range(4):
+                  row = next((n for n in nodes if n.get("text")=="기술 정보" and n.get("clickable")=="true"),None)
+                  if row: break
+                  shell("input","swipe",str(w//2),str(h*4//5),str(w//2),str(h//3),"350")
+                  raw,nodes=dump()
+              assert row, "Technical dialog button missing"
+              x1,y1,x2,y2 = map(int,re.findall(r"\d+",row["bounds"]))
+              shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+              raw,nodes=dump()
+              (root/f"heartbeat-{case}-technical.xml").write_text(raw)
+              message=next(n["text"] for n in nodes if "마지막 상태 확인:" in (n.get("text") or ""))
+              if stale:
+                  assert "현재 연결 미확인 (마지막 상태: NATIVE_TUNNEL_READY)" in message
+              else:
+                  assert ("상태: NATIVE_TUNNEL_READY" if enabled else "상태: STOPPED") in message
+          now = lambda: int(shell("date","+%s").strip())*1000
+          read_snap("expired",now()-120000,True)
+          read_snap("missing",None,True)
+          read_snap("future",now()+120000,True)
+          read_snap("fresh",now(),False)
+          read_snap("disabled",now(),False,enabled=False)
+          print("CONNECT_STALE_MISSING_FUTURE_FRESH_DISABLED_UI_PASS")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -417,7 +485,11 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
           test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
           avdmanager="$(dirname "$sdkmanager")/avdmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          sdklog="$RUNNER_TEMP/android-sdk-install.log"
+          if ! "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64' 2>&1 | tee "$sdklog"; then
+            grep -qi 'Premature EOF' "$sdklog" || exit 1
+            "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          fi
           test -x "$ANDROID_HOME/platform-tools/adb"
           test -x "$ANDROID_HOME/emulator/emulator"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
