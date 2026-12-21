@@ -509,6 +509,47 @@ jobs:
           timeout 180 adb -s emulator-5554 wait-for-device
           timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
           adb -s emulator-5554 shell input keyevent 82
+      - name: Sanitize real Android logcat formatting with synthetic records
+        run: |
+          set -euo pipefail
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          tag=VmosRedactionFixture
+          a shell "log -p e -t $tag 'fixture-network-open'"
+          a shell "log -p e -t $tag 'Authorization: Bearer fixture.android.token'"
+          a shell "log -p e -t $tag 'proxy-password=fixture-android-password'"
+          a shell "log -p e -t $tag '-----BEGIN PRIVATE KEY-----'"
+          a shell "log -p e -t $tag 'fixture-android-key-body'"
+          a shell "log -p e -t $tag '-----END PRIVATE KEY-----'"
+          a shell "log -p e -t $tag 'fixture-retry-pending'"
+          a shell "logcat -d -v threadtime '$tag:E' '*:S'" > "$work/raw.txt"
+          cat > "$work/DeviceLogcatSmoke.java" <<'JAVA'
+          package io.vmosbridge.host;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          final class DeviceLogcatSmoke {
+              public static void main(String[] args) throws Exception {
+                  String raw=Files.readString(Path.of(args[0]));
+                  String sanitized=LogSanitizer.sanitize(raw);
+                  String[] removed={"fixture.android.token","fixture-android-password",
+                                    "fixture-android-key-body","BEGIN PRIVATE KEY","END PRIVATE KEY"};
+                  for (String secret:removed) {
+                      if (!raw.contains(secret)) throw new AssertionError("Fixture log was not emitted");
+                      if (sanitized.contains(secret)) throw new AssertionError("Fixture value was not removed");
+                  }
+                  for (String normal:new String[]{"fixture-network-open","fixture-retry-pending"}) {
+                      if (!sanitized.contains(normal)) throw new AssertionError("Ordinary line was lost");
+                  }
+                  Files.writeString(Path.of(args[1]), sanitized);
+                  System.out.println("ANDROID_LOGCAT_SYNTHETIC_REDACTION_PASS");
+              }
+          }
+          JAVA
+          mkdir -p native-proxy-evidence
+          javac -d "$work" host/app/src/main/java/io/vmosbridge/host/LogSanitizer.java "$work/DeviceLogcatSmoke.java"
+          java -cp "$work" io.vmosbridge.host.DeviceLogcatSmoke "$work/raw.txt" native-proxy-evidence/android-logcat-sanitized-fixture.txt
       - name: Install and launch the separate x86_64 native VPN fixture
         run: |
           set -euo pipefail
