@@ -29,8 +29,11 @@ jobs:
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          sdkmanager --install 'system-images;android-30;google_apis;x86_64'
-          echo no | avdmanager create avd -n vmos-signer-fixture -k 'system-images;android-30;google_apis;x86_64' --force
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'system-images;android-30;google_apis;x86_64'
+          echo no | "$avdmanager" create avd -n vmos-signer-fixture -k 'system-images;android-30;google_apis;x86_64' --force
           nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
           timeout 180 adb -s emulator-5554 wait-for-device
           timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
