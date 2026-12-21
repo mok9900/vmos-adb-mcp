@@ -1,6 +1,6 @@
 # VMOS verification queue
 
-Scope: build and test in `fix/apk-build-provenance`. Keep production packages, app data, tunnel, credentials and VPN untouched while verifying.
+Scope: build and test in `fix/apk-build-provenance`. Keep production packages, app data, tunnel, credentials and VPN untouched while verifying. Owner correction: use the already installed VMOS Connect and its existing tunnel for operating-device access, not a separate inspector or web-console path. As of 14:57 KST Connect 0.6.0 shows NATIVE_TUNNEL_READY with zero retries and no signing-information menu; the live connector does not expose package_identity. Candidate MainActivity already contains the read-only signing menu; next run an isolated UI smoke test of that actual Connect candidate and keep existing-signature requirements before any upgrade. Standalone inspector CI is retained as exploratory evidence only; do not ship or install it on the operating phone under this direction.
 
 | State | Task | Evidence / gate |
 |---|---|---|
