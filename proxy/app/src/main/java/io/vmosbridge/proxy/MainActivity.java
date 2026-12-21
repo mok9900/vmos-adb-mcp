@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
   activeCount=design.text(summary,"현재 적용  0개",13,Design.MUTED,false);
   design.button(summary,"저장하고 연결",true,()->save(true));
   design.button(summary,"연결 중지",false,()->ProxyService.request(this,false));
+  design.button(summary,"이 프로필 전체 IPv4 프록시 연결",false,this::confirmWholeProfile);
   design.button(summary,"저장된 프록시 연결 검사",false,()->{
    android.app.ProgressDialog progress=android.app.ProgressDialog.show(this,"연결 검사","서버 응답 확인 중",true,false);
    new Thread(()->{String result;try{JSONObject cfg=Config.load(this);result=cfg==null?"저장된 설정이 없습니다.":Diagnostics.test(cfg,cfg.getString("type")).toString(2);}catch(Exception e){result="검사 실패: "+e.getClass().getSimpleName();}final String report=result;runOnUiThread(()->{progress.dismiss();new AlertDialog.Builder(this).setTitle("연결 검사 결과").setMessage(report).setPositiveButton("닫기",null).show();});}).start();
@@ -55,7 +56,7 @@ public final class MainActivity extends Activity {
   var pref=getSharedPreferences("state",0);String s=pref.getString("status","연결 중지됨");boolean live=ProxyService.isRunning();int n=0;
   try{if(live)n=new JSONArray(pref.getString("active_apps","[]")).length();}catch(Exception ignored){}
   update(state,s);state.setTextColor(live?Design.GREEN:s.contains("오류")||s.contains("종료")?Design.AMBER:Design.INK);
-  update(activeCount,"현재 적용  "+n+"개"+(live?" · 외부 IP 확인 필요":""));
+  update(activeCount,live&&ProxyService.isWholeProfileBusy()?"프로필 전체 IPv4 · 관리 앱 제외":"현재 적용  "+n+"개"+(live?" · 외부 IP 확인 필요":""));
  }
  private void refreshSelection(){
   try{JSONObject c=Config.load(this);if(c==null)return;JSONArray a=c.getJSONArray("apps");String snapshot=a.toString();if(!snapshot.equals(lastSavedApps)){lastSavedApps=snapshot;chosen.clear();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception ignored){}
@@ -78,12 +79,26 @@ public final class MainActivity extends Activity {
   for(int i=0;i<apps.size();i++){ApplicationInfo a=apps.get(i);labels[i]=pm.getApplicationLabel(a)+"\n"+a.packageName;checked[i]=chosen.contains(a.packageName);}
   new AlertDialog.Builder(this).setTitle("적용 앱 선택").setMultiChoiceItems(labels,checked,(d,i,v)->checked[i]=v).setNegativeButton("취소",null).setPositiveButton("적용",(d,w)->{chosen.clear();for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(apps.get(i).packageName);}).show();
  }
+ private void confirmWholeProfile(){
+  if(ProxyService.isRunning()||ProxyService.isWholeProfileBusy()){
+   Toast.makeText(this,"현재 프록시를 중지한 뒤 적용 범위를 변경하세요.",Toast.LENGTH_SHORT).show();return;
+  }
+  new AlertDialog.Builder(this).setTitle("프로필 전체 IPv4 연결")
+   .setMessage("저장된 프록시를 이 Android 프로필의 앱에 적용합니다. VMOS 관리 앱과 같은 UID의 앱은 제외합니다. IPv6 프록시는 지원하지 않습니다. 이번 연결에만 적용됩니다.")
+   .setNegativeButton("취소",null).setPositiveButton("확인", (dialog,which)->{
+    try{
+     if(Config.load(this)==null){Toast.makeText(this,"프록시 설정을 먼저 저장하세요.",Toast.LENGTH_SHORT).show();return;}
+     Intent permission=VpnService.prepare(this);
+     if(permission!=null)startActivityForResult(permission,82);else ProxyService.requestWholeOnce(this);
+    }catch(Exception e){Toast.makeText(this,"저장된 프록시를 읽지 못했습니다.",Toast.LENGTH_SHORT).show();}
+   }).show();
+ }
  private void save(boolean connect){
   try{JSONObject j=new JSONObject().put("type",type.getSelectedItemPosition()==0?"socks5":"http").put("host",host.getText().toString().trim()).put("port",Integer.parseInt(port.getText().toString().trim())).put("user",user.getText().toString()).put("password",password.getText().toString()).put("apps",new JSONArray(chosen));Config.save(this,j);
    if(connect&&chosen.isEmpty()){Toast.makeText(this,"적용할 앱을 선택하세요.",Toast.LENGTH_SHORT).show();return;}if(connect){Intent permission=VpnService.prepare(this);if(permission!=null)startActivityForResult(permission,81);else ProxyService.request(this,true);}else Toast.makeText(this,"저장 완료",Toast.LENGTH_SHORT).show();
   }catch(Exception e){Toast.makeText(this,"서버 주소, 포트, 인증 정보 및 적용 앱을 확인하세요.",Toast.LENGTH_LONG).show();}
  }
- @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==81&&result==RESULT_OK)ProxyService.request(this,true);}
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result==RESULT_OK){if(request==81)ProxyService.request(this,true);else if(request==82)ProxyService.requestWholeOnce(this);}}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(refresh);handler.post(refresh);}
  @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
 }

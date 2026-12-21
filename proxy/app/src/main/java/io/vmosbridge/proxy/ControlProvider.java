@@ -39,6 +39,7 @@ public final class ControlProvider extends ContentProvider {
     .put("selected",cfg==null?new JSONArray():cfg.getJSONArray("apps"))
     .put("active_apps",live?new JSONArray(prefs.getString("active_apps","[]")):new JSONArray())
     .put("desired_enabled",prefs.getBoolean("desired",false)).put("running",live)
+    .put("scope",ProxyService.isWholeProfileBusy()?"local_whole_profile_ipv4":"selected_apps")
     .put("status",live?prefs.getString("status","starting"):prefs.getString("status","stopped"))
     .put("protected",new JSONArray(Arrays.asList(Config.HOST,Config.DIAG,Config.SELF)));
  }
@@ -59,6 +60,8 @@ public final class ControlProvider extends ContentProvider {
   if(!method.equals("set_app")&&!method.equals("set_enabled"))return error("UNKNOWN_ACTION");
   if(!b.containsKey("enabled"))return error("ENABLED_REQUIRED");
   boolean enable=b.getBoolean("enabled");
+  if(ProxyService.isWholeProfileBusy()&&(method.equals("set_app")||enable))
+   return error("LOCAL_WHOLE_PROFILE_ACTIVE");
   if(method.equals("set_app")&&!eligible(b.getString("package")))return error("APP_NOT_ELIGIBLE_OR_PROTECTED");
   if(cfg==null)return error("CONFIGURE_PROXY_IN_APP_FIRST");
   if(method.equals("set_app")){
