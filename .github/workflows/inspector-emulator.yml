@@ -1,0 +1,93 @@
+name: Exercise VMOS signing on isolated Android
+on:
+  push:
+    branches: [fix/apk-build-provenance]
+    paths: ['.github/workflows/inspector-emulator.yml','host/inspector/**','host/app/src/main/java/io/vmosbridge/host/PackageIdentity.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vmos-inspector-emulator
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build isolated inspector
+        run: gradle -p host :inspector:assembleDebug --no-daemon
+      - name: Start disposable Android 11
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install 'system-images;android-30;google_apis;x86_64'
+          echo no | avdmanager create avd -n vmos-signer-fixture -k 'system-images;android-30;google_apis;x86_64' --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
+          timeout 180 adb -s emulator-5554 wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+      - name: Verify package manager signer readback and update data retention
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/emulator-evidence"
+          mkdir -p "$out"
+          work="$(mktemp -d)"
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          platform="$ANDROID_HOME/platforms/android-35/android.jar"
+          keytool -genkeypair -keystore "$work/original.p12" -storepass fixture-only -alias test -keyalg RSA -keysize 2048 -dname CN=Disposable-Original -validity 5
+          keytool -genkeypair -keystore "$work/other.p12" -storepass fixture-only -alias test -keyalg RSA -keysize 2048 -dname CN=Disposable-Other -validity 5
+          for module in host proxy; do
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.vmosbridge.%s" android:versionCode="1"><uses-sdk android:minSdkVersion="30" android:targetSdkVersion="30"/><application android:hasCode="false" android:debuggable="true"/></manifest>' "$module" > "$work/$module.xml"
+            "$aapt2" link -I "$platform" --manifest "$work/$module.xml" -o "$work/$module-unsigned.apk"
+            "$signer" sign --ks "$work/original.p12" --ks-pass pass:fixture-only --out "$work/$module.apk" "$work/$module-unsigned.apk"
+            adb -s emulator-5554 install "$work/$module.apk"
+          done
+          "$signer" verify --print-certs "$work/host.apk" | grep -Ei 'certificate SHA-256 digest:' | awk '{print $NF}' | tee "$out/fixture-signer.txt"
+          "$signer" sign --ks "$work/other.p12" --ks-pass pass:fixture-only --out "$work/host-other.apk" "$work/host-unsigned.apk"
+          adb -s emulator-5554 shell "run-as io.vmosbridge.host sh -c 'echo preserve_me > signing-fixture-marker'"
+          adb -s emulator-5554 install -r "$work/host.apk"
+          test "$(adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r')" = preserve_me
+          if adb -s emulator-5554 install -r "$work/host-other.apk" > "$out/rejected-update.txt" 2>&1; then
+            echo 'Unexpectedly installed mismatched signer'; exit 1
+          fi
+          grep -F INSTALL_FAILED_UPDATE_INCOMPATIBLE "$out/rejected-update.txt"
+          test "$(adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r')" = preserve_me
+          adb -s emulator-5554 install host/inspector/build/outputs/apk/debug/inspector-debug.apk
+          adb -s emulator-5554 shell am start -W -n io.vmosbridge.inspect/io.vmosbridge.host.InspectorActivity
+          adb -s emulator-5554 shell uiautomator dump /sdcard/window.xml
+          adb -s emulator-5554 pull /sdcard/window.xml "$out/inspector.xml"
+          python3 - "$out" <<'PY'
+          import json, pathlib, sys, xml.etree.ElementTree as ET
+          root = pathlib.Path(sys.argv[1])
+          digest = (root/'fixture-signer.txt').read_text().strip().lower()
+          for node in ET.parse(root/'inspector.xml').iter('node'):
+              text = node.get('text', '')
+              start = text.find('{')
+              if start >= 0 and '"packages"' in text:
+                  data = json.loads(text[start:])
+                  records = data['packages']
+                  assert {x['package'] for x in records} == {'io.vmosbridge.host','io.vmosbridge.proxy'}
+                  assert all(x['state'] == 'verified_by_android' and x['current_signer_sha256'] == [digest] for x in records)
+                  (root/'inspector-result.json').write_text(json.dumps(data, indent=2))
+                  break
+          else:
+              raise RuntimeError('Inspector UI did not expose the package records')
+          print('INSPECTOR_SIGNER_READBACK_AND_DATA_RETENTION_PASS')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vmos-inspector-emulator-evidence
+          path: |
+            emulator-evidence/
+            ${{ runner.temp }}/vmos-emulator.log
