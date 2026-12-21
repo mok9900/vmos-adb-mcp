@@ -111,6 +111,53 @@ jobs:
               raise RuntimeError('Inspector UI did not expose the package records')
           print('INSPECTOR_SIGNER_READBACK_AND_DATA_RETENTION_PASS')
           PY
+      - name: Verify all-or-nothing package updates and both data stores
+        run: |
+          set -euo pipefail
+          adb_dir="$ANDROID_HOME/platform-tools"
+          test -x "$adb_dir/adb"
+          a() { "$adb_dir/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          out="$GITHUB_WORKSPACE/emulator-evidence"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          platform="$ANDROID_HOME/platforms/android-35/android.jar"
+          for module in host proxy; do
+            keytool -genkeypair -keystore "$work/$module.p12" -storepass fixture-only -alias fixture -keyalg RSA -keysize 2048 -dname "CN=Atomic-$module" -validity 5
+            for version in 1 2; do
+              base="$work/$module-$version"
+              printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.vmosbridge.atomic.%s" android:versionCode="%s"><uses-sdk android:minSdkVersion="30" android:targetSdkVersion="30"/><application android:hasCode="false" android:debuggable="true"/></manifest>' "$module" "$version" > "$base.xml"
+              "$aapt2" link -I "$platform" --manifest "$base.xml" -o "$base-unsigned.apk"
+              "$signer" sign --ks "$work/$module.p12" --ks-pass pass:fixture-only --out "$base.apk" "$base-unsigned.apk"
+            done
+            a install "$work/$module-1.apk"
+            a shell "run-as io.vmosbridge.atomic.$module sh -c 'echo marker_$module > marker'"
+          done
+          "$signer" sign --ks "$work/host.p12" --ks-pass pass:fixture-only --out "$work/proxy-2-wrong.apk" "$work/proxy-2-unsigned.apk"
+          assert_device_state() {
+            local expected="$1"
+            for module in host proxy; do
+              local pkg="io.vmosbridge.atomic.$module" actual marker
+              actual="$(a shell dumpsys package "$pkg" | tr -d '\r' | awk '/^[[:space:]]*versionCode=[0-9]/ && !seen++ {sub(/^versionCode=/,"",$1); print $1}')"
+              marker="$(a shell run-as "$pkg" cat marker | tr -d '\r')"
+              printf 'package=%s version=%s data=%s\n' "$pkg" "$actual" "$marker"
+              test "$actual" = "$expected"
+              test "$marker" = "marker_$module"
+            done
+          }
+          assert_device_state 1 | tee "$out/atomic-before.txt"
+          if a install-multi-package -r "$work/host-2.apk" "$work/proxy-2-wrong.apk" > "$out/atomic-rejection.txt" 2>&1; then
+            echo 'Unexpectedly committed a package signed with the wrong key'; exit 1
+          fi
+          cat "$out/atomic-rejection.txt"
+          grep -Ei 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signature(s)? (do(es)? not|don.t) match' "$out/atomic-rejection.txt"
+          assert_device_state 1 | tee "$out/atomic-after-rejection.txt"
+          a install-multi-package -r "$work/host-2.apk" "$work/proxy-2.apk" | tee "$out/atomic-commit.txt"
+          assert_device_state 2 | tee "$out/atomic-after-success.txt"
+          echo 'ATOMIC_PAIR_UPDATE_AND_REJECTION_PASS'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
