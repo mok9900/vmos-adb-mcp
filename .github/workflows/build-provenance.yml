@@ -125,6 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: connect-ui-only-apks
@@ -261,6 +262,32 @@ jobs:
           assert not packages['io.vmosbridge.proxy'].get('current_signer_sha256')
           (out / 'connect-missing-proxy.json').write_text(json.dumps(report, indent=2) + "\n")
           print('CONNECT_MISSING_PROXY_REPORTED_WITHOUT_FINGERPRINT')
+          PY
+      - name: Compare Connect signer readback with the two APKs offline
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          cmp=(python3 host/compare_public_signers.py)
+          apks=(connect-ui-fixture/host.apk connect-ui-fixture/proxy.apk)
+          "${cmp[@]}" "$out/connect-signatures.json" "${apks[@]}" > "$out/real-apk-comparison.json"
+          if "${cmp[@]}" "$out/connect-missing-proxy.json" "${apks[@]}" > "$out/incomplete-comparison.json" 2> "$out/incomplete-comparison-error.json"; then
+            echo 'Incomplete installed-device evidence was incorrectly accepted'; exit 1
+          else
+            code=$?
+            test "$code" = 2
+          fi
+          python3 - "$out" <<'PY'
+          import json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          positive = json.loads((out / "real-apk-comparison.json").read_text())
+          negative = json.loads((out / "incomplete-comparison-error.json").read_text())
+          assert positive["packages"] == {
+              "io.vmosbridge.host": "match", "io.vmosbridge.proxy": "match"
+          }
+          assert positive["all_signers_match"] is True
+          assert positive["production_update_authorized"] is False
+          assert negative["production_update_authorized"] is False
+          print("CONNECT_PUBLIC_SIGNER_OFFLINE_COMPARISON_PASS")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
