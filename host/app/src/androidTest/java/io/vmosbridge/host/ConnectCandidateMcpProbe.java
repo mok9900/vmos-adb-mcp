@@ -5,6 +5,9 @@ import android.app.Instrumentation;
 import android.os.Bundle;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -58,7 +61,21 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             if (rows.length()!=2 || signers.size()!=2 ||
                 !packages.equals(Set.of("io.vmosbridge.host","io.vmosbridge.proxy")))
                 throw new AssertionError("package_allowlist");
-            result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS\n");
+            int localPort;
+            try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {
+                listener.setSoTimeout(3500);
+                localPort=listener.getLocalPort();
+                JSONObject connected=tcp(url,localPort);
+                if(!connected.getBoolean("ok") || !"tcp".equals(connected.getString("stage")) ||
+                   !"tcp_connected".equals(connected.getString("status"))) throw new AssertionError("tcp_connected");
+                try(Socket peer=listener.accept()) {
+                    if(!peer.getInetAddress().isLoopbackAddress()) throw new AssertionError("tcp_non_fixture_source");
+                }
+            }
+            JSONObject closed=tcp(url,localPort);
+            if(closed.getBoolean("ok") || !"connect_failed".equals(closed.getString("status")) ||
+               closed.optString("error").isEmpty()) throw new AssertionError("tcp_closed");
+            result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS\nCONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS\n");
         } catch(Throwable failure) {
             // Do not log the URL, secret path, response body, or stack from the local server.
             result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_FIXTURE_FAILED "+failure.getClass().getSimpleName()+"\n");
@@ -68,6 +85,13 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             if (server!=null) server.stop();
         }
         finish(Activity.RESULT_OK,result);
+    }
+
+    private static JSONObject tcp(URL url,int port) throws Exception {
+        JSONObject args=new JSONObject().put("host","127.0.0.1").put("port",port);
+        JSONObject call=rpc(url,"tools/call",new JSONObject().put("name","tcp_test").put("arguments",args));
+        if(call.optBoolean("isError"))throw new AssertionError("tcp_tool_error");
+        return new JSONObject(call.getJSONArray("content").getJSONObject(0).getString("text"));
     }
 
     private static JSONObject rpc(URL url,String method,JSONObject params) throws Exception {

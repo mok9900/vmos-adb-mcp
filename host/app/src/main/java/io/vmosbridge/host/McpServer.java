@@ -111,6 +111,13 @@ final class McpServer extends NanoHTTPD {
         if(name.equals("package_identity")) return text(PackageIdentity.all(context).toString());
         synchronized(lock){
             if(name.startsWith("proxy_")||name.equals("socks5_test")||name.equals("http_proxy_test"))return proxyControl(name,a);
+            if(name.equals("tcp_test")){
+                TcpDiagnostics.Result result=TcpDiagnostics.probe(a.getString("host"),a.getInt("port"));
+                JSONObject data=new JSONObject().put("ok",result.ok()).put("stage","tcp")
+                    .put("status",result.status()).put("elapsed_ms",result.elapsedMs());
+                if(!result.ok())data.put("error",result.error());
+                return text(data.toString());
+            }
             LocalAdb adb=LocalAdb.get(context);
             switch(name){
                 case "adb_shell":{
@@ -119,13 +126,6 @@ final class McpServer extends NanoHTTPD {
                     return text(shell(adb,cmd,65536));
                 }
                 case "logcat":return text(LogSanitizer.sanitize(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536)));
-                case "tcp_test":{
-                    TcpDiagnostics.Result result=TcpDiagnostics.probe(a.getString("host"),a.getInt("port"));
-                    JSONObject data=new JSONObject().put("ok",result.ok()).put("stage","tcp")
-                        .put("status",result.status()).put("elapsed_ms",result.elapsedMs());
-                    if(!result.ok())data.put("error",result.error());
-                    return text(data.toString());
-                }
                 case "reconnect":return text(AdbSessionCheck.check(adb::isConnected,
                     ()->adb.connectLocal(adbPort),()->shell(adb,"id",4096)));
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());

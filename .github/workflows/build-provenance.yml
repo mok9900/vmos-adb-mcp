@@ -324,6 +324,7 @@ jobs:
           a shell am instrument -w io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/connect-local-mcp-probe.txt
           grep -Fx CONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS connect-ui-evidence/connect-local-mcp-probe.txt
+          grep -Fx CONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS connect-ui-evidence/connect-local-mcp-probe.txt
       - name: Upgrade the actual Connect fixture while preserving private data
         run: |
           set -euo pipefail
