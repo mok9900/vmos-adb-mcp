@@ -123,11 +123,11 @@ final class McpServer extends NanoHTTPD {
                 }
                 case "logcat":return text(LogSanitizer.sanitize(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536)));
                 case "tcp_test":{
-                    String host=a.getString("host");int port=a.getInt("port");
-                    if(!host.matches("[A-Za-z0-9.-]{1,253}")||port<1||port>65535)throw new IllegalArgumentException();
-                    long start=android.os.SystemClock.elapsedRealtime();
-                    try(java.net.Socket socket=new java.net.Socket()){socket.connect(new java.net.InetSocketAddress(host,port),5000);return text(new JSONObject().put("ok",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-start).toString());}
-                    catch(Exception e){return text(new JSONObject().put("ok",false).put("error",e.getClass().getSimpleName()).toString());}
+                    TcpDiagnostics.Result result=TcpDiagnostics.probe(a.getString("host"),a.getInt("port"));
+                    JSONObject data=new JSONObject().put("ok",result.ok()).put("stage","tcp")
+                        .put("status",result.status()).put("elapsed_ms",result.elapsedMs());
+                    if(!result.ok())data.put("error",result.error());
+                    return text(data.toString());
                 }
                 case "reconnect":return text(shell(adb,"id",4096).contains("uid=")?"device":"unknown");
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
