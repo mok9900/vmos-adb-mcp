@@ -214,6 +214,54 @@ jobs:
           (out / "connect-signatures.json").write_text(json.dumps(data, indent=2) + "\n")
           print("CONNECT_IN_APP_SIGNER_READBACK_PASS")
           PY
+      - name: Verify Connect distinguishes an absent proxy package
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          test -s "$out/connect-signatures.json"
+          a uninstall io.vmosbridge.proxy
+          a shell am force-stop io.vmosbridge.host
+          a shell am start -W -n io.vmosbridge.host/.MainActivity
+          for attempt in 1 2 3; do
+            a shell uiautomator dump /sdcard/connect-missing-proxy-home.xml
+            a pull /sdcard/connect-missing-proxy-home.xml "$out/connect-missing-proxy-home.xml"
+            if grep -F 'text="앱 서명 확인"' "$out/connect-missing-proxy-home.xml" >/dev/null; then break; fi
+            dimensions="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${dimensions%x*}"; h="${dimensions#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          read -r x y < <(python3 - "$out/connect-missing-proxy-home.xml" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.host"
+                      and n.get("text") == "앱 서명 확인" and n.get("enabled") == "true")
+          a,b,c,d = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((a+c)//2, (b+d)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/connect-missing-proxy-dialog.xml
+          a pull /sdcard/connect-missing-proxy-dialog.xml "$out/connect-missing-proxy-dialog.xml"
+          python3 - "$out" "$GITHUB_SHA" <<'PY'
+          import json, pathlib, sys, xml.etree.ElementTree as ET
+          out = pathlib.Path(sys.argv[1])
+          nodes = list(ET.parse(out / 'connect-missing-proxy-dialog.xml').iter('node'))
+          assert any(n.get('text') == '앱 공개 서명 정보' for n in nodes)
+          report = json.loads(next(n.get('text') for n in nodes if n.get('text', '').lstrip().startswith('{')))
+          assert report['source_build'] == sys.argv[2]
+          packages = {p['package']:p for p in report['packages']}
+          assert len(report['packages']) == len(packages) == 2
+          assert set(packages) == {'io.vmosbridge.host','io.vmosbridge.proxy'}
+          assert packages['io.vmosbridge.host']['state'] == 'verified_by_android'
+          assert packages['io.vmosbridge.host']['current_signer_sha256'] == (out / 'host-signer.txt').read_text().splitlines()
+          assert packages['io.vmosbridge.proxy']['state'] == 'not_installed_or_not_visible'
+          assert not packages['io.vmosbridge.proxy'].get('current_signer_sha256')
+          (out / 'connect-missing-proxy.json').write_text(json.dumps(report, indent=2) + "\n")
+          print('CONNECT_MISSING_PROXY_REPORTED_WITHOUT_FINGERPRINT')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
