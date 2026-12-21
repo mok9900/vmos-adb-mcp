@@ -1,0 +1,17 @@
+name: Test disposable Android evidence policy
+on:
+  push:
+    branches: [fix/apk-build-provenance]
+    paths: ['.github/workflows/evidence-policy.yml','host/evaluate_inspector_evidence.py','host/test_evaluate_inspector_evidence.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vmos-evidence-policy
+  cancel-in-progress: true
+jobs:
+  policy-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s host -p test_evaluate_inspector_evidence.py -v
