@@ -7,7 +7,7 @@ if (!(sourceCommit ==~ /(?:[0-9a-f]{40}|local)/)) {
 android {
     namespace 'io.vmosbridge.host'
     compileSdk 35
-    defaultConfig { applicationId 'io.vmosbridge.host'; minSdk 30; targetSdk 30; versionCode 6; versionName '0.6.0'; resValue 'string', 'vmos_source_build', sourceCommit; ndk { abiFilters 'arm64-v8a' } }
+    defaultConfig { applicationId 'io.vmosbridge.host'; minSdk 30; targetSdk 30; testInstrumentationRunner 'io.vmosbridge.host.ConnectCandidateMcpProbe'; versionCode 6; versionName '0.6.0'; resValue 'string', 'vmos_source_build', sourceCommit; ndk { abiFilters 'arm64-v8a' } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     packaging {
         resources { excludes += ['META-INF/DEPENDENCIES','META-INF/LICENSE*','META-INF/NOTICE*','META-INF/versions/**'] }

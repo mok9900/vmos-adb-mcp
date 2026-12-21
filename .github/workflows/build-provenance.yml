@@ -53,7 +53,7 @@ jobs:
         run: gradle -p host :app:testDebugUnitTest --no-daemon
       - name: Compile both APKs
         run: |
-          gradle -p host :app:assembleDebug :inspector:assembleDebug --no-daemon
+          gradle -p host :app:assembleDebug :app:assembleDebugAndroidTest :inspector:assembleDebug --no-daemon
           gradle -p proxy :app:assembleDebug --no-daemon
       - name: Verify packaged source revision
         run: |
@@ -148,6 +148,20 @@ jobs:
           "$build_tools/zipalign" -p -f 4 "$RUNNER_TEMP/proxy-x86-unsigned.apk" "$RUNNER_TEMP/proxy-x86-aligned.apk"
           "$build_tools/apksigner" sign --ks "$RUNNER_TEMP/proxy-ui-fixture.p12" --ks-pass pass:fixture-only --out connect-ui-fixture/proxy-x86-native-fixture.apk "$RUNNER_TEMP/proxy-x86-aligned.apk"
           "$build_tools/apksigner" verify connect-ui-fixture/proxy-x86-native-fixture.apk
+          test_apk=host/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          test -s "$test_apk"
+          python3 - "$test_apk" "$RUNNER_TEMP/connect-probe-stripped.apk" <<'PY'
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2], "w") as fixture:
+              for entry in original.infolist():
+                  name=entry.filename
+                  if name.startswith("lib/") or re.fullmatch(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))",name,re.IGNORECASE):
+                      continue
+                  fixture.writestr(entry, original.read(entry))
+          PY
+          "$build_tools/zipalign" -f 4 "$RUNNER_TEMP/connect-probe-stripped.apk" "$RUNNER_TEMP/connect-probe-aligned.apk"
+          "$build_tools/apksigner" sign --ks "$RUNNER_TEMP/host-ui-fixture.p12" --ks-pass pass:fixture-only --out connect-ui-fixture/host-mcp-probe.apk "$RUNNER_TEMP/connect-probe-aligned.apk"
+          "$build_tools/apksigner" verify connect-ui-fixture/host-mcp-probe.apk
           cd provenance && sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -301,6 +315,15 @@ jobs:
           a shell dumpsys activity services io.vmosbridge.proxy > "$out/proxy-after-decline-services.txt"
           if grep -F 'io.vmosbridge.proxy/.ProxyService' "$out/proxy-after-decline-services.txt"; then exit 1; fi
           echo 'PROXY_WHOLE_PROFILE_DECLINE_NO_SERVICE_STARTED'
+      - name: Verify the Connect candidate's loopback MCP package readback
+        run: |
+          set -euo pipefail
+          a() { timeout 60 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          a install --no-incremental connect-ui-fixture/host-mcp-probe.apk
+          a shell am instrument -w io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
+            | tr -d '\r' | tee connect-ui-evidence/connect-local-mcp-probe.txt
+          grep -Fx CONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS connect-ui-evidence/connect-local-mcp-probe.txt
       - name: Upgrade the actual Connect fixture while preserving private data
         run: |
           set -euo pipefail
