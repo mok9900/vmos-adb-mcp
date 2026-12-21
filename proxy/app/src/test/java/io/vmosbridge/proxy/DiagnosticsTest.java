@@ -44,6 +44,18 @@ public final class DiagnosticsTest {
         });
         assertEquals("AUTH",r.getString("failed_stage"));
         assertEquals(407,r.getInt("http_status"));
+        assertEquals("rejected_or_unsupported",r.getString("auth_status"));
+    }
+    @Test public void openHttpProxyDoesNotClaimCredentialAuthentication() throws Exception {
+        JSONObject r=check("http","",s->{
+            String req=readHeader(s);
+            assertFalse(req.contains("Proxy-Authorization:"));
+            s.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertEquals(22,s.getInputStream().read());
+        });
+        assertEquals("not_required_for_connect",r.getString("auth_status"));
+        assertEquals("TLS",r.getString("failed_stage"));
+        assertFalse(r.getBoolean("ok"));
     }
     @Test public void httpTruncatedResponseIsNotSuccess() throws Exception {
         JSONObject r=check("http","",s->{
@@ -64,6 +76,7 @@ public final class DiagnosticsTest {
         });
         assertEquals("AUTH",r.getString("failed_stage"));
         assertFalse(r.optBoolean("connect"));
+        assertEquals("rejected",r.getString("auth_status"));
     }
     @Test public void socksAuthAndTunnelSuccessDoNotImplyTlsSuccess() throws Exception {
         JSONObject r=check("socks5","alice",s->{
@@ -78,6 +91,7 @@ public final class DiagnosticsTest {
             assertEquals(22,in.readUnsignedByte()); // Real client TLS handshake begins; fixture does not serve TLS.
         });
         assertTrue(r.getBoolean("auth"));
+        assertEquals("credentials_verified",r.getString("auth_status"));
         assertTrue(r.getBoolean("connect"));
         assertEquals("TLS",r.getString("failed_stage"));
         assertFalse(r.getBoolean("ok"));
