@@ -12,13 +12,11 @@ android {
         versionName '0.1'
         resValue 'string', 'vmos_source_build', sourceCommit
     }
-    sourceSets {
-        main {
-            java {
-                srcDir '../app/src/main/java'
-                include '**/PackageIdentity.java', '**/InspectorActivity.java'
-            }
-        }
-    }
+    sourceSets.main.java.srcDir(layout.buildDirectory.dir('generated/sharedIdentity'))
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
+def syncIdentity = tasks.register('syncIdentity', Sync) {
+    from('../app/src/main/java') { include 'io/vmosbridge/host/PackageIdentity.java' }
+    into(layout.buildDirectory.dir('generated/sharedIdentity'))
+}
+tasks.named('preBuild') { dependsOn(syncIdentity) }
