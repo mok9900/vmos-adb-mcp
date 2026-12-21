@@ -111,6 +111,58 @@ jobs:
               raise RuntimeError('Inspector UI did not expose the package records')
           print('INSPECTOR_SIGNER_READBACK_AND_DATA_RETENTION_PASS')
           PY
+      - name: Verify signature export through the Android file picker
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/emulator-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          a shell uiautomator dump /sdcard/vmos-export-screen.xml
+          a pull /sdcard/vmos-export-screen.xml "$out/inspector-export-screen.xml"
+          read -r x y < <(python3 - "$out/inspector-export-screen.xml" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          nodes = [n for n in ET.parse(sys.argv[1]).iter("node")
+                   if n.get("text") == "공개 서명 JSON 저장" and n.get("enabled") == "true"]
+          if len(nodes) != 1:
+              raise SystemExit("Export button not uniquely available")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", nodes[0].get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/vmos-export-picker.xml
+          a pull /sdcard/vmos-export-picker.xml "$out/inspector-export-picker.xml"
+          read -r x y < <(python3 - "$out/inspector-export-picker.xml" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          nodes = list(ET.parse(sys.argv[1]).iter("node"))
+          if not any("documentsui" in n.get("package", "") for n in nodes):
+              raise SystemExit("Android document picker did not open")
+          if not any("VMOS-public-signatures" in n.get("text", "") for n in nodes):
+              raise SystemExit("Missing proposed signature filename")
+          save = [n for n in nodes if n.get("text", "").strip().lower() == "save"
+                  and n.get("enabled") == "true" and n.get("clickable") == "true"]
+          if len(save) != 1:
+              raise SystemExit("The document picker Save control was not identified")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", save[0].get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/vmos-export-finished.xml
+          a pull /sdcard/Download/VMOS-public-signatures.json "$out/inspector-export.json"
+          python3 - "$out" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          expected = json.loads((root / "inspector-result.json").read_text())
+          exported = json.loads((root / "inspector-export.json").read_text())
+          if expected != exported:
+              raise SystemExit("Exported public signing information disagrees with the UI")
+          print("INSPECTOR_PUBLIC_SIGNER_EXPORT_VERIFIED")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-signing-inspector-export
+          path: host/inspector/build/outputs/apk/debug/inspector-debug.apk
+          if-no-files-found: error
       - name: Verify all-or-nothing package updates and both data stores
         run: |
           set -euo pipefail
