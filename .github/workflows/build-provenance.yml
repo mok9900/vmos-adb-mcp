@@ -82,6 +82,7 @@ jobs:
           cd provenance
           sha256sum *-debug.apk > SHA256SUMS.txt
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          unzip -Z1 "$RUNNER_TEMP/engine.zip" | grep -E '(^|/)(arm64-v8a|armeabi-v7a|x86|x86_64)/libtun2proxy\.so
       - uses: actions/upload-artifact@v4
         with:
           name: vmos-build-provenance-no-deploy
@@ -237,6 +238,434 @@ jobs:
           (out / "connect-signatures.json").write_text(json.dumps(data, indent=2) + "\n")
           print("CONNECT_IN_APP_SIGNER_READBACK_PASS")
           PY
+      - name: Verify whole-profile VPN can be declined before routing changes
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          dump() {
+            a shell uiautomator dump /sdcard/proxy-test.xml >/dev/null
+            a pull /sdcard/proxy-test.xml "$1" >/dev/null
+          }
+          tap_node() {
+            local x y
+            read -r x y < <(python3 - "$1" "$2" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.proxy"
+                      and sys.argv[2] in (n.get("text"), n.get("resource-id"))
+                      and n.get("enabled") == "true")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+            )
+            a shell input tap "$x" "$y"
+          }
+          a shell am start -W -n io.vmosbridge.proxy/.MainActivity | grep -F 'Status: ok'
+          button='이 프로필 전체 IPv4 프록시 연결'
+          home="$out/proxy-whole-profile-home.xml"
+          for attempt in 1 2 3; do
+            dump "$home"
+            if grep -F "$button" "$home" >/dev/null; then break; fi
+            size="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${size%x*}"; h="${size#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          tap_node "$home" "$button"
+          dialog="$out/proxy-whole-profile-dialog.xml"
+          dump "$dialog"
+          grep -F 'IPv6 프록시는 지원하지 않습니다' "$dialog"
+          grep -F '이번 연결에만 적용됩니다' "$dialog"
+          tap_node "$dialog" android:id/button2
+          dump "$out/proxy-whole-profile-declined.xml"
+          grep -F "$button" "$out/proxy-whole-profile-declined.xml" >/dev/null
+          if grep -F 'text="프로필 전체 IPv4 연결"' "$out/proxy-whole-profile-declined.xml"; then exit 1; fi
+          a shell dumpsys activity services io.vmosbridge.proxy > "$out/proxy-after-decline-services.txt"
+          if grep -F 'io.vmosbridge.proxy/.ProxyService' "$out/proxy-after-decline-services.txt"; then exit 1; fi
+          echo 'PROXY_WHOLE_PROFILE_DECLINE_NO_SERVICE_STARTED'
+      - name: Upgrade the actual Connect fixture while preserving private data
+        run: |
+          set -euo pipefail
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          read -r old next < connect-ui-fixture/host-versions.txt
+          test "$next" -eq "$((old+1))"
+          version() {
+            a shell dumpsys package io.vmosbridge.host | tr -d '\r' |
+              awk '/^[[:space:]]*versionCode=[0-9]/ && !seen++ {sub(/^versionCode=/,"",$1); print $1}'
+          }
+          test "$(version)" = "$old"
+          a shell "run-as io.vmosbridge.host sh -c 'printf connect_fixture_preserved > upgrade-marker'"
+          a install --no-incremental -r connect-ui-fixture/host-next.apk
+          installed="$(version)"
+          marker="$(a shell run-as io.vmosbridge.host cat upgrade-marker | tr -d '\r')"
+          test "$installed" = "$next"
+          test "$marker" = connect_fixture_preserved
+          printf 'before=%s\nafter=%s\ndata_marker_preserved=true\n' "$old" "$installed" > connect-ui-evidence/connect-upgrade.txt
+          echo 'CONNECT_SAME_SIGNER_PRIVATE_DATA_PRESERVED'
+      - name: Verify Connect distinguishes an absent proxy package
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          test -s "$out/connect-signatures.json"
+          a uninstall io.vmosbridge.proxy
+          a shell am force-stop io.vmosbridge.host
+          a shell am start -W -n io.vmosbridge.host/.MainActivity
+          for attempt in 1 2 3; do
+            a shell uiautomator dump /sdcard/connect-missing-proxy-home.xml
+            a pull /sdcard/connect-missing-proxy-home.xml "$out/connect-missing-proxy-home.xml"
+            if grep -F 'text="앱 서명 확인"' "$out/connect-missing-proxy-home.xml" >/dev/null; then break; fi
+            dimensions="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${dimensions%x*}"; h="${dimensions#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          read -r x y < <(python3 - "$out/connect-missing-proxy-home.xml" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.host"
+                      and n.get("text") == "앱 서명 확인" and n.get("enabled") == "true")
+          a,b,c,d = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((a+c)//2, (b+d)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/connect-missing-proxy-dialog.xml
+          a pull /sdcard/connect-missing-proxy-dialog.xml "$out/connect-missing-proxy-dialog.xml"
+          python3 - "$out" "$GITHUB_SHA" <<'PY'
+          import json, pathlib, sys, xml.etree.ElementTree as ET
+          out = pathlib.Path(sys.argv[1])
+          nodes = list(ET.parse(out / 'connect-missing-proxy-dialog.xml').iter('node'))
+          assert any(n.get('text') == '앱 공개 서명 정보' for n in nodes)
+          report = json.loads(next(n.get('text') for n in nodes if n.get('text', '').lstrip().startswith('{')))
+          assert report['source_build'] == sys.argv[2]
+          packages = {p['package']:p for p in report['packages']}
+          assert len(report['packages']) == len(packages) == 2
+          assert set(packages) == {'io.vmosbridge.host','io.vmosbridge.proxy'}
+          assert packages['io.vmosbridge.host']['state'] == 'verified_by_android'
+          assert packages['io.vmosbridge.host']['current_signer_sha256'] == (out / 'host-signer.txt').read_text().splitlines()
+          assert packages['io.vmosbridge.proxy']['state'] == 'not_installed_or_not_visible'
+          assert not packages['io.vmosbridge.proxy'].get('current_signer_sha256')
+          (out / 'connect-missing-proxy.json').write_text(json.dumps(report, indent=2) + "\n")
+          print('CONNECT_MISSING_PROXY_REPORTED_WITHOUT_FINGERPRINT')
+          PY
+      - name: Compare Connect signer readback with the two APKs offline
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          cmp=(python3 host/compare_public_signers.py)
+          apks=(connect-ui-fixture/host.apk connect-ui-fixture/proxy.apk)
+          "${cmp[@]}" "$out/connect-signatures.json" "${apks[@]}" > "$out/real-apk-comparison.json"
+          if "${cmp[@]}" "$out/connect-missing-proxy.json" "${apks[@]}" > "$out/incomplete-comparison.json" 2> "$out/incomplete-comparison-error.json"; then
+            echo 'Incomplete installed-device evidence was incorrectly accepted'; exit 1
+          else
+            code=$?
+            test "$code" = 2
+          fi
+          python3 - "$out" <<'PY'
+          import json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          positive = json.loads((out / "real-apk-comparison.json").read_text())
+          negative = json.loads((out / "incomplete-comparison-error.json").read_text())
+          assert positive["packages"] == {
+              "io.vmosbridge.host": "match", "io.vmosbridge.proxy": "match"
+          }
+          assert positive["all_signers_match"] is True
+          assert positive["production_update_authorized"] is False
+          assert negative["production_update_authorized"] is False
+          print("CONNECT_PUBLIC_SIGNER_OFFLINE_COMPARISON_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connect-ui-signature-evidence
+          path: connect-ui-evidence/
+          if-no-files-found: warn
+
+  signing-recovery-readiness:
+    if: github.repository == 'mok9900/vmos-adb-mcp' && github.ref == 'refs/heads/fix/apk-build-provenance'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check whether the repository can still access its configured signing identity
+        env:
+          VMOS_KEYSTORE_B64: ${{ secrets.VMOS_ANDROID_SIGNING_KEY_B64 }}
+          VMOS_KEYSTORE_PASSWORD: ${{ secrets.VMOS_ANDROID_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p signing-readiness
+          report=signing-readiness/result.json
+          if [[ -z "$VMOS_KEYSTORE_B64" && -z "$VMOS_KEYSTORE_PASSWORD" ]]; then
+            printf '%s\n' '{"status":"not_configured","production_update_authorized":false}' > "$report"
+          elif [[ -z "$VMOS_KEYSTORE_B64" || -z "$VMOS_KEYSTORE_PASSWORD" ]]; then
+            printf '%s\n' '{"status":"incomplete_configuration","production_update_authorized":false}' > "$report"
+          else
+            work="$(mktemp -d)"
+            trap 'rm -rf "$work"' EXIT
+            if ! printf '%s' "$VMOS_KEYSTORE_B64" | base64 -d > "$work/checked.keystore"; then
+              printf '%s\n' '{"status":"invalid_keystore_encoding","production_update_authorized":false}' > "$report"
+            # Read the public certificate. Private key bytes never go to stdout or into artifacts.
+            elif ! keytool -exportcert -keystore "$work/checked.keystore" -alias vmos \
+                -storepass:env VMOS_KEYSTORE_PASSWORD -file "$work/public.der" >/dev/null 2>&1; then
+              printf '%s\n' '{"status":"certificate_unavailable","production_update_authorized":false}' > "$report"
+            else
+              digest="$(sha256sum "$work/public.der" | cut -d ' ' -f1)"
+              printf '{"status":"public_certificate_verified","certificate_sha256":"%s","production_update_authorized":false}\n' "$digest" > "$report"
+            fi
+          fi
+          python3 -c 'import json; print("VMOS_SIGNING_READINESS=" + json.load(open("signing-readiness/result.json"))["status"])'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-signing-recovery-readiness
+          path: signing-readiness/result.json
+          if-no-files-found: error
+
+  logcat-privacy-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test the real LogSanitizer without Maven
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          cat > "$dir/Smoke.java" <<'JAVA'
+          package io.vmosbridge.host;
+
+          final class Smoke {
+              private static void check(boolean ok, String category) {
+                  if (!ok) throw new AssertionError(category);
+              }
+              public static void main(String[] args) {
+                  String raw = "E/Host socket failed\n"
+                      + "Authorization: Bearer fake.fixture.token\n"
+                      + "{\"api_key\":\"fixture secret value\"}\n"
+                      + "socks5://example:password-fixture@localhost\n"
+                      + "-----BEGIN ENCRYPTED PRIVATE KEY-----\nfixture-private-key-line\n"
+                      + "-----END ENCRYPTED PRIVATE KEY-----\n"
+                      + "E/Host retry pending\n";
+                  String sanitized = LogSanitizer.sanitize(raw);
+                  check(sanitized.contains("socket failed") && sanitized.contains("retry pending"), "ordinary diagnostics");
+                  for (String part : new String[]{"fake.fixture.token", "fixture secret value",
+                         "password-fixture", "fixture-private-key-line", "BEGIN ENCRYPTED PRIVATE KEY"}) {
+                      check(!sanitized.contains(part), "credential kept");
+                  }
+                  System.out.println("LOGCAT_PRIVACY_JVM_SMOKE_PASS");
+              }
+          }
+          JAVA
+          javac -d "$dir" host/app/src/main/java/io/vmosbridge/host/LogSanitizer.java "$dir/Smoke.java"
+          java -cp "$dir" io.vmosbridge.host.Smoke
+ > NATIVE_PROXY_ABIS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-build-provenance-no-deploy
+          path: provenance/
+          if-no-files-found: error
+
+      - name: Prepare separate UI-only APKs with distinct test certificates
+        run: |
+          set -euo pipefail
+          mkdir -p connect-ui-fixture
+          build_tools="$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)")"
+          test -x "$build_tools/zipalign"
+          cp host/app/build.gradle "$RUNNER_TEMP/connect-original.gradle"
+          trap 'cp "$RUNNER_TEMP/connect-original.gradle" "$GITHUB_WORKSPACE/host/app/build.gradle"' EXIT
+          python3 - <<'PY'
+          import pathlib, re
+          gradle = pathlib.Path("host/app/build.gradle")
+          source = gradle.read_text()
+          found = list(re.finditer(r"\bversionCode\s+([0-9]+)\b", source))
+          if len(found) != 1:
+              raise SystemExit("Expected one literal versionCode in Connect's build configuration")
+          match = found[0]
+          old = int(match.group(1))
+          gradle.write_text(source[:match.start(1)] + str(old + 1) + source[match.end(1):])
+          pathlib.Path("connect-ui-fixture/host-versions.txt").write_text(f"{old} {old+1}\n")
+          PY
+          gradle -p host :app:assembleDebug --no-daemon
+          for variant in host proxy host-next; do
+            module="$variant"
+            input="provenance/$variant-debug.apk"
+            if [[ "$variant" == host-next ]]; then
+              module=host
+              input=host/app/build/outputs/apk/debug/app-debug.apk
+            fi
+            stripped="$RUNNER_TEMP/$variant-ui-stripped.apk"
+            aligned="$RUNNER_TEMP/$variant-ui-aligned.apk"
+            keystore="$RUNNER_TEMP/$module-ui-fixture.p12"
+            python3 - "$input" "$stripped" <<'PY'
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2], "w") as fixture:
+              for entry in original.infolist():
+                  name = entry.filename
+                  if name.startswith("lib/") or re.fullmatch(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))", name, re.IGNORECASE):
+                      continue
+                  fixture.writestr(entry, original.read(entry))
+          PY
+            "$build_tools/zipalign" -f 4 "$stripped" "$aligned"
+            if [[ "$variant" != host-next ]]; then
+            keytool -genkeypair -keystore "$keystore" -storepass fixture-only -alias fixture -keyalg RSA -keysize 2048 -dname "CN=Connect-UI-$module" -validity 5
+            fi
+            "$build_tools/apksigner" sign --ks "$keystore" --ks-pass pass:fixture-only --out "connect-ui-fixture/$variant.apk" "$aligned"
+            "$build_tools/apksigner" verify "connect-ui-fixture/$variant.apk"
+          done
+          cd provenance && sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connect-ui-only-apks
+          path: connect-ui-fixture/
+          if-no-files-found: error
+
+  connect-signature-ui:
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: connect-ui-only-apks
+          path: connect-ui-fixture
+      - name: Start disposable Android 11
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/emulator/emulator"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vmos-avds"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/vmos-android-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | "$avdmanager" create avd -n vmos-signer-fixture -p "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" -k 'system-images;android-30;google_apis;x86_64' --force
+          test -s "$ANDROID_AVD_HOME/vmos-signer-fixture.avd/config.ini"
+          if [[ ! -s "$ANDROID_AVD_HOME/vmos-signer-fixture.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-30\n' "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" > "$ANDROID_AVD_HOME/vmos-signer-fixture.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx vmos-signer-fixture
+          nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
+          trap 'tail -60 "$RUNNER_TEMP/vmos-emulator.log"' ERR
+          timeout 180 adb -s emulator-5554 wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+      - name: Read the two installed public signatures through VMOS Connect
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          mkdir -p "$out"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          verifier="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          for module in host proxy; do
+            "$verifier" verify --print-certs "connect-ui-fixture/$module.apk" > "$out/$module-apksigner.txt"
+            grep -Ei '^(V[0-9.]+ )?Signer( #[0-9]+)?:? certificate SHA-256 digest:[[:space:]]*[0-9a-f]{64}[[:space:]]*$' "$out/$module-apksigner.txt" \
+              | awk '{print tolower($NF)}' | sort -u > "$out/$module-signer.txt"
+            test -s "$out/$module-signer.txt"
+            a install --no-incremental "connect-ui-fixture/$module.apk"
+          done
+          a shell am start -W -n io.vmosbridge.host/.MainActivity
+          for attempt in 1 2 3; do
+            a shell uiautomator dump /sdcard/connect-signature-home.xml
+            a pull /sdcard/connect-signature-home.xml "$out/connect-signature-home.xml"
+            if grep -F 'text="앱 서명 확인"' "$out/connect-signature-home.xml" >/dev/null; then break; fi
+            dimensions="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${dimensions%x*}"; h="${dimensions#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          read -r x y < <(python3 - "$out/connect-signature-home.xml" <<'PY'
+          import sys, re, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.host"
+                      and n.get("text") == "앱 서명 확인" and n.get("enabled") == "true")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/connect-signature-dialog.xml
+          a pull /sdcard/connect-signature-dialog.xml "$out/connect-signature-dialog.xml"
+          python3 - "$out" "$GITHUB_SHA" <<'PY'
+          import json, pathlib, re, sys, xml.etree.ElementTree as ET
+          out = pathlib.Path(sys.argv[1])
+          nodes = list(ET.parse(out / "connect-signature-dialog.xml").iter("node"))
+          assert any(n.get("text") == "앱 공개 서명 정보" for n in nodes)
+          data = json.loads(next(n.get("text") for n in nodes if n.get("text", "").lstrip().startswith("{")))
+          assert data["source_build"] == sys.argv[2]
+          reports = data["packages"]
+          assert len(reports) == 2
+          assert {p["package"] for p in reports} == {"io.vmosbridge.host", "io.vmosbridge.proxy"}
+          assert (out / "host-signer.txt").read_text() != (out / "proxy-signer.txt").read_text()
+          for row in reports:
+              module = row["package"].rsplit(".", 1)[1]
+              expected = (out / f"{module}-signer.txt").read_text().splitlines()
+              assert expected and all(re.fullmatch("[0-9a-f]{64}", s) for s in expected)
+              assert row["state"] == "verified_by_android"
+              assert sorted(row["current_signer_sha256"]) == sorted(expected)
+          (out / "connect-signatures.json").write_text(json.dumps(data, indent=2) + "\n")
+          print("CONNECT_IN_APP_SIGNER_READBACK_PASS")
+          PY
+      - name: Verify whole-profile VPN can be declined before routing changes
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          dump() {
+            a shell uiautomator dump /sdcard/proxy-test.xml >/dev/null
+            a pull /sdcard/proxy-test.xml "$1" >/dev/null
+          }
+          tap_node() {
+            local x y
+            read -r x y < <(python3 - "$1" "$2" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.proxy"
+                      and sys.argv[2] in (n.get("text"), n.get("resource-id"))
+                      and n.get("enabled") == "true")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+            )
+            a shell input tap "$x" "$y"
+          }
+          a shell am start -W -n io.vmosbridge.proxy/.MainActivity | grep -F 'Status: ok'
+          button='이 프로필 전체 IPv4 프록시 연결'
+          home="$out/proxy-whole-profile-home.xml"
+          for attempt in 1 2 3; do
+            dump "$home"
+            if grep -F "$button" "$home" >/dev/null; then break; fi
+            size="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${size%x*}"; h="${size#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          tap_node "$home" "$button"
+          dialog="$out/proxy-whole-profile-dialog.xml"
+          dump "$dialog"
+          grep -F 'IPv6 프록시는 지원하지 않습니다' "$dialog"
+          grep -F '이번 연결에만 적용됩니다' "$dialog"
+          tap_node "$dialog" android:id/button2
+          dump "$out/proxy-whole-profile-declined.xml"
+          grep -F "$button" "$out/proxy-whole-profile-declined.xml" >/dev/null
+          if grep -F 'text="프로필 전체 IPv4 연결"' "$out/proxy-whole-profile-declined.xml"; then exit 1; fi
+          a shell dumpsys activity services io.vmosbridge.proxy > "$out/proxy-after-decline-services.txt"
+          if grep -F 'io.vmosbridge.proxy/.ProxyService' "$out/proxy-after-decline-services.txt"; then exit 1; fi
+          echo 'PROXY_WHOLE_PROFILE_DECLINE_NO_SERVICE_STARTED'
       - name: Upgrade the actual Connect fixture while preserving private data
         run: |
           set -euo pipefail
