@@ -32,7 +32,12 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
           test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
           avdmanager="$(dirname "$sdkmanager")/avdmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'system-images;android-30;google_apis;x86_64'
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/emulator/emulator"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
           echo no | "$avdmanager" create avd -n vmos-signer-fixture -k 'system-images;android-30;google_apis;x86_64' --force
           nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
           timeout 180 adb -s emulator-5554 wait-for-device
