@@ -66,13 +66,18 @@ jobs:
           for module in host proxy; do
             printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.vmosbridge.%s" android:versionCode="1"><uses-sdk android:minSdkVersion="30" android:targetSdkVersion="30"/><application android:hasCode="false" android:debuggable="true"/></manifest>' "$module" > "$work/$module.xml"
             "$aapt2" link -I "$platform" --manifest "$work/$module.xml" -o "$work/$module-unsigned.apk"
-            "$signer" sign --ks "$work/original.p12" --ks-pass pass:fixture-only --out "$work/$module.apk" "$work/$module-unsigned.apk"
+            key=original
+            if [[ "$module" == proxy ]]; then key=other; fi
+            "$signer" sign --ks "$work/$key.p12" --ks-pass pass:fixture-only --out "$work/$module.apk" "$work/$module-unsigned.apk"
+            "$signer" verify --print-certs "$work/$module.apk" | grep -Ei 'certificate SHA-256 digest:' | awk '{print $NF}' > "$out/fixture-$module-signer.txt"
             adb -s emulator-5554 install "$work/$module.apk"
           done
-          "$signer" verify --print-certs "$work/host.apk" | grep -Ei 'certificate SHA-256 digest:' | awk '{print $NF}' | tee "$out/fixture-signer.txt"
-          "$signer" sign --ks "$work/other.p12" --ks-pass pass:fixture-only --out "$work/host-other.apk" "$work/host-unsigned.apk"
+          sed 's/android:versionCode="1"/android:versionCode="2"/' "$work/host.xml" > "$work/host-v2.xml"
+          "$aapt2" link -I "$platform" --manifest "$work/host-v2.xml" -o "$work/host-v2-unsigned.apk"
+          "$signer" sign --ks "$work/original.p12" --ks-pass pass:fixture-only --out "$work/host-v2.apk" "$work/host-v2-unsigned.apk"
+          "$signer" sign --ks "$work/other.p12" --ks-pass pass:fixture-only --out "$work/host-other.apk" "$work/host-v2-unsigned.apk"
           adb -s emulator-5554 shell "run-as io.vmosbridge.host sh -c 'echo preserve_me > signing-fixture-marker'"
-          adb -s emulator-5554 install -r "$work/host.apk"
+          adb -s emulator-5554 install -r "$work/host-v2.apk"
           adb -s emulator-5554 shell run-as io.vmosbridge.host cat signing-fixture-marker | tr -d '\r' > "$out/after-same-signer.txt"
           test "$(cat "$out/after-same-signer.txt")" = preserve_me
           if adb -s emulator-5554 install -r "$work/host-other.apk" > "$out/rejected-update.txt" 2>&1; then
@@ -88,7 +93,9 @@ jobs:
           python3 - "$out" <<'PY'
           import json, pathlib, sys, xml.etree.ElementTree as ET
           root = pathlib.Path(sys.argv[1])
-          digest = (root/'fixture-signer.txt').read_text().strip().lower()
+          digests = {f'io.vmosbridge.{module}': (root/f'fixture-{module}-signer.txt').read_text().strip().lower()
+                     for module in ('host','proxy')}
+          assert len(set(digests.values())) == 2
           for node in ET.parse(root/'inspector.xml').iter('node'):
               text = node.get('text', '')
               start = text.find('{')
@@ -96,7 +103,8 @@ jobs:
                   data = json.loads(text[start:])
                   records = data['packages']
                   assert {x['package'] for x in records} == {'io.vmosbridge.host','io.vmosbridge.proxy'}
-                  assert all(x['state'] == 'verified_by_android' and x['current_signer_sha256'] == [digest] for x in records)
+                  assert all(x['state'] == 'verified_by_android' and x['current_signer_sha256'] == [digests[x['package']]] for x in records)
+                  assert {x['package']: x['version_code'] for x in records} == {'io.vmosbridge.host': 2, 'io.vmosbridge.proxy': 1}
                   (root/'inspector-result.json').write_text(json.dumps(data, indent=2))
                   break
           else:
