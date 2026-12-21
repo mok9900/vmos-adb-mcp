@@ -63,10 +63,15 @@ public final class MainActivity extends Activity {
         refresh();
         if(new File(getFilesDir(),"bootstrap.json").exists()||(prefs.getBoolean("enabled",false)&&new File(getFilesDir(),"config.enc").isFile()))requestConnection(false);
     }
+    private String getPackageVersion() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return "확인 불가"; }
+    }
+
     private void openDiagnostics(){
         String code=prefs.getString("status","STOPPED");
         String last=prefs.getString("diagnostic","-");
-        new AlertDialog.Builder(this).setTitle("기술 정보").setMessage("서비스: OpenAI Tunnel / MCP\n상태 코드: "+code+"\n최근 진단: "+last+"\n재시도 횟수: "+prefs.getInt("retry_count",0)+"\n버전: "+"0.6.0"+"\n인증 정보는 표시하지 않습니다.").setPositiveButton("닫기",null).show();
+        new AlertDialog.Builder(this).setTitle("기술 정보").setMessage("서비스: OpenAI Tunnel / MCP\n상태 코드: "+code+"\n최근 진단: "+last+"\n재시도 횟수: "+prefs.getInt("retry_count",0)+"\n버전: "+getPackageVersion()+"\n소스 빌드: "+getString(R.string.vmos_source_build)+"\n인증 정보는 표시하지 않습니다.").setPositiveButton("닫기",null).show();
     }
     private void openSettings(){
         ScrollView scroll=new ScrollView(this);
