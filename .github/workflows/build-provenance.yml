@@ -87,3 +87,123 @@ jobs:
           name: vmos-build-provenance-no-deploy
           path: provenance/
           if-no-files-found: error
+
+      - name: Build separate UI-only APKs for the x86 Android fixture
+        run: |
+          set -euo pipefail
+          mv host/app/src/main/jniLibs "$RUNNER_TEMP/connect-native-libs"
+          mv proxy/app/src/main/jniLibs "$RUNNER_TEMP/proxy-native-libs"
+          gradle -p host :app:assembleDebug --no-daemon
+          gradle -p proxy :app:assembleDebug --no-daemon
+          mkdir -p connect-ui-fixture
+          cp host/app/build/outputs/apk/debug/app-debug.apk connect-ui-fixture/host.apk
+          cp proxy/app/build/outputs/apk/debug/app-debug.apk connect-ui-fixture/proxy.apk
+          python3 - <<'PY'
+          import pathlib, zipfile
+          for apk in pathlib.Path("connect-ui-fixture").glob("*.apk"):
+              with zipfile.ZipFile(apk) as z:
+                  if any(n.startswith("lib/") for n in z.namelist()):
+                      raise SystemExit(f"Unexpected native binary in UI-only fixture: {apk}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connect-ui-only-apks
+          path: connect-ui-fixture/
+          if-no-files-found: error
+
+  connect-signature-ui:
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: connect-ui-only-apks
+          path: connect-ui-fixture
+      - name: Start disposable Android 11
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/emulator/emulator"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vmos-avds"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/vmos-android-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | "$avdmanager" create avd -n vmos-signer-fixture -p "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" -k 'system-images;android-30;google_apis;x86_64' --force
+          test -s "$ANDROID_AVD_HOME/vmos-signer-fixture.avd/config.ini"
+          if [[ ! -s "$ANDROID_AVD_HOME/vmos-signer-fixture.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-30\n' "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" > "$ANDROID_AVD_HOME/vmos-signer-fixture.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx vmos-signer-fixture
+          nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
+          trap 'tail -60 "$RUNNER_TEMP/vmos-emulator.log"' ERR
+          timeout 180 adb -s emulator-5554 wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+      - name: Read the two installed public signatures through VMOS Connect
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          mkdir -p "$out"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+          verifier="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          for module in host proxy; do
+            "$verifier" verify --print-certs "connect-ui-fixture/$module.apk" | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' > "$out/$module-signer.txt"
+            a install --no-incremental "connect-ui-fixture/$module.apk"
+          done
+          a shell am start -W -n io.vmosbridge.host/.MainActivity
+          for attempt in 1 2 3; do
+            a shell uiautomator dump /sdcard/connect-signature-home.xml
+            a pull /sdcard/connect-signature-home.xml "$out/connect-signature-home.xml"
+            if grep -F 'text="앱 서명 확인"' "$out/connect-signature-home.xml" >/dev/null; then break; fi
+            dimensions="$(a shell wm size | tr -d '\r' | tail -n1 | sed 's/.*: //')"
+            w="${dimensions%x*}"; h="${dimensions#*x}"
+            a shell input swipe "$((w/2))" "$((h*4/5))" "$((w/2))" "$((h/3))" 350
+          done
+          read -r x y < <(python3 - "$out/connect-signature-home.xml" <<'PY'
+          import sys, re, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse(sys.argv[1]).iter("node")
+                      if n.get("package") == "io.vmosbridge.host"
+                      and n.get("text") == "앱 서명 확인" and n.get("enabled") == "true")
+          x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+          print((x1+x2)//2, (y1+y2)//2)
+          PY
+          )
+          a shell input tap "$x" "$y"
+          a shell uiautomator dump /sdcard/connect-signature-dialog.xml
+          a pull /sdcard/connect-signature-dialog.xml "$out/connect-signature-dialog.xml"
+          python3 - "$out" "$GITHUB_SHA" <<'PY'
+          import json, pathlib, re, sys, xml.etree.ElementTree as ET
+          out = pathlib.Path(sys.argv[1])
+          nodes = list(ET.parse(out / "connect-signature-dialog.xml").iter("node"))
+          assert any(n.get("text") == "앱 공개 서명 정보" for n in nodes)
+          data = json.loads(next(n.get("text") for n in nodes if n.get("text", "").lstrip().startswith("{")))
+          assert data["source_build"] == sys.argv[2]
+          reports = data["packages"]
+          assert len(reports) == 2
+          assert {p["package"] for p in reports} == {"io.vmosbridge.host", "io.vmosbridge.proxy"}
+          for row in reports:
+              module = row["package"].rsplit(".", 1)[1]
+              expected = (out / f"{module}-signer.txt").read_text().splitlines()
+              assert expected and all(re.fullmatch("[0-9a-f]{64}", s) for s in expected)
+              assert row["state"] == "verified_by_android"
+              assert sorted(row["current_signer_sha256"]) == sorted(expected)
+          (out / "connect-signatures.json").write_text(json.dumps(data, indent=2) + "\n")
+          print("CONNECT_IN_APP_SIGNER_READBACK_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connect-ui-signature-evidence
+          path: connect-ui-evidence/
+          if-no-files-found: warn
