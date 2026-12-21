@@ -907,6 +907,78 @@ jobs:
           path: native-proxy-evidence/
           if-no-files-found: warn
 
+  isolated-release-evidence:
+    needs: [integration, connect-signature-ui, native-proxy-ui, signing-recovery-readiness, logcat-privacy-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: isolated-artifacts
+          pattern: '*evidence*'
+      - uses: actions/download-artifact@v4
+        with:
+          path: isolated-artifacts/vmos-signing-recovery-readiness
+          name: vmos-signing-recovery-readiness
+      - uses: actions/download-artifact@v4
+        with:
+          path: isolated-artifacts/vmos-build-provenance-no-deploy
+          name: vmos-build-provenance-no-deploy
+      - name: Assemble a fixture-only evidence index with a hard production deny
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          root = Path("isolated-artifacts")
+          native = root / "native-proxy-evidence"
+          connect = root / "connect-ui-signature-evidence"
+          provenance = root / "vmos-build-provenance-no-deploy"
+          checks = {
+             "profile_tcp_with_connect_exclusion": ("proxy-traffic-paths.txt", ["tunneled-ok","direct-ok"]),
+             "selected_application_tcp": ("proxy-selected-app-paths.txt", ["tunneled-ok","direct-ok"]),
+             "socks5_auth": ("proxy-native-auth-results.txt", ["bad_credentials_rejected=true","valid_credentials_delivered_payload=true"]),
+             "virtual_dns": ("proxy-virtual-dns-results.txt", ["reserved_domain_forwarded_to_socks5=true","payload_returned=true"]),
+             "http_connect": ("proxy-native-http.txt", ["controlled_connect_request_seen=true","payload_returned=true"])
+          }
+          for name,(path,lines) in checks.items():
+              if (native/path).read_text().splitlines() != lines:
+                  raise SystemExit("Invalid native evidence: "+name)
+          for case in ("expired","missing","future","fresh","disabled"):
+              for screen in ("main","technical"):
+                  if not (connect/f"heartbeat-{case}-{screen}.xml").stat().st_size:
+                      raise SystemExit("Missing Connect heartbeat evidence")
+          if "data_marker_preserved=true" not in (connect/"connect-upgrade.txt").read_text().splitlines():
+              raise SystemExit("Missing Connect update marker")
+          source = (provenance/"SOURCE_COMMIT.txt").read_text().strip()
+          if source != os.environ["GITHUB_SHA"] or not re.fullmatch("[a-f0-9]{40}",source):
+              raise SystemExit("Artifact source identifier mismatch")
+          signing = json.loads((root/"vmos-signing-recovery-readiness/result.json").read_text())
+          if signing.get("production_update_authorized") is not False:
+              raise SystemExit("Unexpected authorization in signing evidence")
+          report = {
+              "scope": "disposable_android_and_JVM_only",
+              "source_commit": source,
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "passed": [*checks, "connect_health_labels", "same_fixture_signer_data_retention"],
+              "ci_key_presence_state": signing["status"],
+              "production_update_authorized": False,
+              "operating_device_signers_verified": False,
+              "operating_device_or_tunnel_changed": False,
+              "pending": ["authorized_operating_signer_readback","compatible_signing_identity",
+                          "connector_tools_visibility","operating_device_feature_verification"]
+          }
+          out=Path("isolated-release-evidence.json")
+          out.write_text(json.dumps(report,indent=2)+"\n")
+          print("VMOS_FIXTURE_EVIDENCE_VERIFIED_PRODUCTION_UPDATE_NOT_AUTHORIZED")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-verification-index
+          path: isolated-release-evidence.json
+          if-no-files-found: error
+
   signing-recovery-readiness:
     if: github.repository == 'mok9900/vmos-adb-mcp' && github.ref == 'refs/heads/fix/apk-build-provenance'
     runs-on: ubuntu-latest
