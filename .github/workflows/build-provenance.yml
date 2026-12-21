@@ -392,14 +392,61 @@ jobs:
           assert negative["production_update_authorized"] is False
           print("CONNECT_PUBLIC_SIGNER_OFFLINE_COMPARISON_PASS")
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connect-ui-signature-evidence
+          path: connect-ui-evidence/
+          if-no-files-found: warn
+
+  native-proxy-ui:
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: connect-ui-only-apks
+          path: connect-ui-fixture
+      - name: Start disposable Android 11
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager" || { echo 'Android SDK command-line tools not found'; exit 1; }
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/emulator/emulator"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vmos-avds"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/vmos-android-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | "$avdmanager" create avd -n vmos-signer-fixture -p "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" -k 'system-images;android-30;google_apis;x86_64' --force
+          test -s "$ANDROID_AVD_HOME/vmos-signer-fixture.avd/config.ini"
+          if [[ ! -s "$ANDROID_AVD_HOME/vmos-signer-fixture.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-30\n' "$ANDROID_AVD_HOME/vmos-signer-fixture.avd" > "$ANDROID_AVD_HOME/vmos-signer-fixture.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx vmos-signer-fixture
+          nohup "$ANDROID_HOME/emulator/emulator" -avd vmos-signer-fixture -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/vmos-emulator.log" 2>&1 &
+          trap 'tail -60 "$RUNNER_TEMP/vmos-emulator.log"' ERR
+          timeout 180 adb -s emulator-5554 wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
       - name: Install and launch the separate x86_64 native VPN fixture
         run: |
           set -euo pipefail
           a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
           test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(a shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          a install --no-incremental connect-ui-fixture/proxy-x86-native-fixture.apk
-          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          mkdir -p "$GITHUB_WORKSPACE/native-proxy-evidence"
+          timeout 100 adb -s emulator-5554 install --no-incremental connect-ui-fixture/host.apk
+          timeout 100 adb -s emulator-5554 install --no-incremental connect-ui-fixture/proxy-x86-native-fixture.apk
+          out="$GITHUB_WORKSPACE/native-proxy-evidence"
           a shell dumpsys package io.vmosbridge.proxy > "$RUNNER_TEMP/proxy-native-package.txt"
           grep -E '^[[:space:]]*primaryCpuAbi=x86_64[[:space:]]*$' "$RUNNER_TEMP/proxy-native-package.txt" > "$out/proxy-native-fixture-abi.txt"
           a shell am start -W -n io.vmosbridge.proxy/.MainActivity | grep -F 'Status: ok'
@@ -473,7 +520,7 @@ jobs:
       - name: Exercise Android VPN consent, IPv4 TUN lifecycle and isolated SOCKS5 payload
         run: |
           set -euo pipefail
-          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          out="$GITHUB_WORKSPACE/native-proxy-evidence"
           a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
           test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(a shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
@@ -635,8 +682,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: connect-ui-signature-evidence
-          path: connect-ui-evidence/
+          name: native-proxy-evidence
+          path: native-proxy-evidence/
           if-no-files-found: warn
 
   signing-recovery-readiness:
