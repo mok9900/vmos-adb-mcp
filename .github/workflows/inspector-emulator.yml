@@ -186,6 +186,59 @@ jobs:
           fi
           test ! -e "${RUNNER_TEMP}/unexpected.json"
           echo 'TAMPERED_EVIDENCE_REJECTED'
+      - name: Independently verify that both packages changed together
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/check-atomic.py" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          def read(name):
+              found = list(root.rglob(name))
+              if len(found) != 1:
+                  raise SystemExit(f"Expected one {name}, got {len(found)}")
+              return found[0].read_text(encoding="utf-8")
+
+          for name, version in (
+              ("atomic-before.txt", 1),
+              ("atomic-after-rejection.txt", 1),
+              ("atomic-after-success.txt", 2),
+          ):
+              expected = sorted(
+                  f"package=io.vmosbridge.atomic.{module} version={version} data=marker_{module}"
+                  for module in ("host", "proxy")
+              )
+              if sorted(read(name).splitlines()) != expected:
+                  raise SystemExit(f"Unexpected versions or data markers in {name}")
+
+          rejection = read("atomic-rejection.txt")
+          if not any("INSTALL_FAILED_UPDATE_INCOMPATIBLE" in line
+                     and "io.vmosbridge.atomic.proxy" in line
+                     for line in rejection.splitlines()):
+              raise SystemExit("Wrong-signer proxy was not rejected")
+          if "Success" not in read("atomic-commit.txt").splitlines():
+              raise SystemExit("Missing successful Android commit")
+          print("ATOMIC_PAIR_ARTIFACT_VERIFIED")
+          PY
+          python3 "$RUNNER_TEMP/check-atomic.py" fixture-evidence
+          cp -a fixture-evidence "$RUNNER_TEMP/atomic-tampered"
+          find "$RUNNER_TEMP/atomic-tampered" -name 'atomic-after-rejection.txt' -type f -exec sed -i 's/atomic.host version=1/atomic.host version=2/' {} +
+          if python3 "$RUNNER_TEMP/check-atomic.py" "$RUNNER_TEMP/atomic-tampered"; then
+            echo 'Partial advancement incorrectly accepted'; exit 1
+          fi
+          echo 'SIMULATED_PARTIAL_ADVANCEMENT_REJECTED'
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("readiness.json")
+          report = json.loads(path.read_text())
+          report["atomic_pair_fixture_upgrade_verified"] = True
+          report["atomic_pair_fixture_wrong_signer_preserved_both"] = True
+          report["atomic_pair_fixture_simulated_partial_advancement_rejected"] = True
+          path.write_text(json.dumps(report, indent=2) + "\n")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: vmos-disposable-readiness
