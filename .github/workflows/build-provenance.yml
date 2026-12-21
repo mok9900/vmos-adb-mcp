@@ -378,3 +378,40 @@ jobs:
           name: vmos-signing-recovery-readiness
           path: signing-readiness/result.json
           if-no-files-found: error
+
+  logcat-privacy-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test the real LogSanitizer without Maven
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          cat > "$dir/Smoke.java" <<'JAVA'
+          package io.vmosbridge.host;
+
+          final class Smoke {
+              private static void check(boolean ok, String category) {
+                  if (!ok) throw new AssertionError(category);
+              }
+              public static void main(String[] args) {
+                  String raw = "E/Host socket failed\n"
+                      + "Authorization: Bearer fake.fixture.token\n"
+                      + "{\"api_key\":\"fixture secret value\"}\n"
+                      + "socks5://example:password-fixture@localhost\n"
+                      + "-----BEGIN ENCRYPTED PRIVATE KEY-----\nfixture-private-key-line\n"
+                      + "-----END ENCRYPTED PRIVATE KEY-----\n"
+                      + "E/Host retry pending\n";
+                  String sanitized = LogSanitizer.sanitize(raw);
+                  check(sanitized.contains("socket failed") && sanitized.contains("retry pending"), "ordinary diagnostics");
+                  for (String part : new String[]{"fake.fixture.token", "fixture secret value",
+                         "password-fixture", "fixture-private-key-line", "BEGIN ENCRYPTED PRIVATE KEY"}) {
+                      check(!sanitized.contains(part), "credential kept");
+                  }
+                  System.out.println("LOGCAT_PRIVACY_JVM_SMOKE_PASS");
+              }
+          }
+          JAVA
+          javac -d "$dir" host/app/src/main/java/io/vmosbridge/host/LogSanitizer.java "$dir/Smoke.java"
+          java -cp "$dir" io.vmosbridge.host.Smoke
