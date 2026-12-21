@@ -338,3 +338,43 @@ jobs:
           name: connect-ui-signature-evidence
           path: connect-ui-evidence/
           if-no-files-found: warn
+
+  signing-recovery-readiness:
+    if: github.repository == 'mok9900/vmos-adb-mcp' && github.ref == 'refs/heads/fix/apk-build-provenance'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check whether the repository can still access its configured signing identity
+        env:
+          VMOS_KEYSTORE_B64: ${{ secrets.VMOS_ANDROID_SIGNING_KEY_B64 }}
+          VMOS_KEYSTORE_PASSWORD: ${{ secrets.VMOS_ANDROID_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p signing-readiness
+          report=signing-readiness/result.json
+          if [[ -z "$VMOS_KEYSTORE_B64" && -z "$VMOS_KEYSTORE_PASSWORD" ]]; then
+            printf '%s\n' '{"status":"not_configured","production_update_authorized":false}' > "$report"
+          elif [[ -z "$VMOS_KEYSTORE_B64" || -z "$VMOS_KEYSTORE_PASSWORD" ]]; then
+            printf '%s\n' '{"status":"incomplete_configuration","production_update_authorized":false}' > "$report"
+          else
+            work="$(mktemp -d)"
+            trap 'rm -rf "$work"' EXIT
+            if ! printf '%s' "$VMOS_KEYSTORE_B64" | base64 -d > "$work/checked.keystore"; then
+              printf '%s\n' '{"status":"invalid_keystore_encoding","production_update_authorized":false}' > "$report"
+            # Read the public certificate. Private key bytes never go to stdout or into artifacts.
+            elif ! keytool -exportcert -keystore "$work/checked.keystore" -alias vmos \
+                -storepass:env VMOS_KEYSTORE_PASSWORD -file "$work/public.der" >/dev/null 2>&1; then
+              printf '%s\n' '{"status":"certificate_unavailable","production_update_authorized":false}' > "$report"
+            else
+              digest="$(sha256sum "$work/public.der" | cut -d ' ' -f1)"
+              printf '{"status":"public_certificate_verified","certificate_sha256":"%s","production_update_authorized":false}\n' "$digest" > "$report"
+            fi
+          fi
+          python3 -c 'import json; print("VMOS_SIGNING_READINESS=" + json.load(open("signing-readiness/result.json"))["status"])'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmos-signing-recovery-readiness
+          path: signing-readiness/result.json
+          if-no-files-found: error
