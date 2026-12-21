@@ -49,6 +49,8 @@ jobs:
           cp "$so" proxy/app/src/main/jniLibs/arm64-v8a/
       - name: Run proxy loopback handshake tests
         run: gradle -p proxy :app:testDebugUnitTest --no-daemon
+      - name: Test host package identity
+        run: gradle -p host :app:testDebugUnitTest --no-daemon
       - name: Compile both APKs
         run: |
           gradle -p host :app:assembleDebug --no-daemon
