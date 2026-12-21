@@ -407,6 +407,84 @@ jobs:
           a pull /sdcard/proxy-native-home.xml "$out/proxy-native-home.xml"
           grep -F 'package="io.vmosbridge.proxy"' "$out/proxy-native-home.xml" >/dev/null
           echo 'PROXY_X86_NATIVE_FIXTURE_INSTALLED_VPN_NOT_STARTED'
+      - name: Exercise Android VPN consent and IPv4 TUN lifecycle with no external proxy
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/connect-ui-evidence"
+          a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          trap 'a shell am force-stop io.vmosbridge.proxy || true' EXIT
+          export VPN_FIXTURE_EVIDENCE="$out"
+          python3 - <<'PY'
+          import os, re, subprocess, time, xml.etree.ElementTree as ET
+          from pathlib import Path
+          out = Path(os.environ["VPN_FIXTURE_EVIDENCE"])
+          pkg = "io.vmosbridge.proxy"
+          def adb(*a):
+              return subprocess.check_output(["adb","-s","emulator-5554",*a], text=True, timeout=22)
+          def shell(*a): return adb("shell", *a)
+          def ui():
+              shell("uiautomator", "dump", "/sdcard/proxy-lifecycle.xml")
+              raw = shell("cat", "/sdcard/proxy-lifecycle.xml")
+              return raw, list(ET.fromstring(raw.strip()).iter("node"))
+          def tap(node):
+              x1,y1,x2,y2 = map(int,re.findall(r"\d+",node.attrib["bounds"]))
+              assert x1<x2 and y1<y2, node.attrib
+              shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+          w,h = map(int,re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1])
+          def find(pred, direction=0):
+              for _ in range(6):
+                  raw,nodes = ui()
+                  node = next((n for n in nodes if pred(n.attrib)), None)
+                  if node is not None: return raw,node
+                  if direction:
+                      y0,y1 = ((h*4//5,h//3) if direction>0 else (h//3,h*4//5))
+                      shell("input","swipe",str(w//2),str(y0),str(w//2),str(y1),"400")
+              raise AssertionError("Expected Android control was not found")
+          def label(value, direction=0):
+              return find(lambda n:n.get("package")==pkg and n.get("text")==value, direction)
+          def app_confirm(resource):
+              return find(lambda n:n.get("package")==pkg and n.get("resource-id")==resource)
+          def tun_state():
+              return bool(re.search(r"\binet 10\.77\.0\.2/32\b",shell("ip","-4","addr","show")))
+          def await_tun(want):
+              end = time.monotonic()+18
+              while time.monotonic()<end:
+                  if tun_state() == want: return
+                  time.sleep(0.4)
+              raise AssertionError("Unexpected kernel TUN address state")
+          def system_confirm(which):
+              return find(lambda n:n.get("package")=="com.android.vpndialogs"
+                          and n.get("resource-id","").endswith("/button"+which))
+          def open_whole():
+              tap(label("이 프로필 전체 IPv4 프록시 연결",-1)[1])
+              tap(app_confirm("android:id/button1")[1])
+          assert not tun_state()
+          tap(label("프록시 정보 한 번에 입력",1)[1])
+          tap(find(lambda n:n.get("package")==pkg and n.get("class")=="android.widget.EditText"
+                              and n.get("password")=="true")[1])
+          shell("input","text","127.0.0.1:1")
+          tap(app_confirm("android:id/button1")[1])
+          tap(label("설정 저장",1)[1])
+          assert "name=\"config\"" in shell("run-as",pkg,"cat","shared_prefs/secure.xml")
+          open_whole()
+          raw,no = system_confirm("2")
+          (out/"proxy-android-vpn-consent.xml").write_text(raw)
+          tap(no)
+          label("이 프로필 전체 IPv4 프록시 연결")
+          assert not tun_state()
+          open_whole()
+          tap(system_confirm("1")[1])
+          await_tun(True)
+          time.sleep(2)
+          assert tun_state(), "VPN did not remain attached"
+          (out/"proxy-tun-established.txt").write_text(shell("ip","-4","addr","show"))
+          tap(label("연결 중지",-1)[1])
+          await_tun(False)
+          (out/"proxy-tun-stopped.txt").write_text(shell("ip","-4","addr","show"))
+          print("PROXY_ANDROID_CONSENT_DECLINE_ACCEPT_AND_TUN_TEARDOWN_PASS")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
