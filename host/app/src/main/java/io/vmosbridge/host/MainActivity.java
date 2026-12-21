@@ -24,7 +24,7 @@ public final class MainActivity extends Activity {
     private Design design;
     private TextView phase, lastConnection;
     private TextView badge, guide, details, configState;
-    private Button startButton, stopButton, settingsButton;
+    private Button startButton, stopButton, settingsButton, networkStatusButton;
     private SharedPreferences prefs;
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable refreshTask=new Runnable(){public void run(){refresh();timer.postDelayed(this,1000);}};
@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
         settingsButton=design.button(settings,"연결 설정",false,this::openSettings);
         design.button(settings,"기술 정보",false,this::openDiagnostics);
         design.button(settings,"앱 서명 확인",false,this::openPackageIdentity);
+        networkStatusButton=design.button(settings,"Network 상태",false,this::openNetworkStatus);
         LinearLayout extras=design.card(root);
         design.text(extras,"입력 및 기기",17,Design.INK,true);
         design.button(extras,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
@@ -67,6 +68,43 @@ public final class MainActivity extends Activity {
     private String getPackageVersion() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return "확인 불가"; }
+    }
+
+    private void openNetworkStatus(){
+        if(!networkStatusButton.isEnabled())return;
+        networkStatusButton.setEnabled(false);
+        new Thread(()->{
+            String message;
+            try{
+                getPackageManager().getPackageInfo("io.vmosbridge.proxy",0);
+                Bundle b=getContentResolver().call(android.net.Uri.parse("content://io.vmosbridge.proxy.control"),
+                        "status",null,Bundle.EMPTY);
+                if(b==null||b.getString("json")==null)throw new IllegalStateException();
+                JSONObject status=new JSONObject(b.getString("json"));
+                if(!status.getBoolean("ok"))throw new IllegalStateException();
+                String scope="local_whole_profile_ipv4".equals(status.getString("scope"))
+                    ?"이 프로필 전체 IPv4 (관리 앱 제외)":"선택 앱";
+                message="프록시 설정: "+(status.getBoolean("configured")?"저장됨":"미설정")
+                    +"\nVPN 권한: "+(status.getBoolean("vpn_permission_granted")?"승인됨":"미승인")
+                    +"\n실행 상태: "+(status.getBoolean("running")?"실행 중"
+                        :status.optBoolean("desired_enabled")?"연결 요청 중":"중지됨")
+                    +"\n적용 범위: "+scope
+                    +"\n\n이 화면은 현재 상태만 읽습니다. 실제 데이터 전송 성공을 뜻하지 않습니다.";
+            }catch(android.content.pm.PackageManager.NameNotFoundException e){
+                message="VMOS Network 앱을 찾지 못했습니다.";
+            }catch(SecurityException e){
+                message="VMOS Network의 권한이 거부되어 상태를 읽을 수 없습니다. 두 앱의 서명과 설치 상태를 확인하세요.";
+            }catch(Exception e){
+                message="VMOS Network가 현재 상태를 반환하지 않았습니다.";
+            }
+            final String details=message;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                networkStatusButton.setEnabled(true);
+                new AlertDialog.Builder(this).setTitle("Network 상태").setMessage(details)
+                    .setPositiveButton("닫기",null).show();
+            });
+        },"vmos-network-status").start();
     }
 
     private void openPackageIdentity(){
