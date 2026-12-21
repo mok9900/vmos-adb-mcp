@@ -86,7 +86,7 @@ final class McpServer extends NanoHTTPD {
             .put(tool("list_apps","List third-party app package names."))
             .put(tool("launch_app","Launch an installed app by package name.","package","string"))
             .put(tool("ui_dump","Read current Android UI hierarchy."))
-            .put(tool("reconnect","Check or reconnect the internal ADB session."))
+            .put(tool("reconnect","Check local Android ADB; open it only if disconnected. Does not restart the tunnel."))
             .put(tool("keyboard_status","Inspect current keyboard selection."))
             .put(tool("keyboard_select","Enable MCP keyboard or restore previous keyboard, only with user approval.","mode","string","confirm","boolean"))
             .put(tool("list_files","List private transfer staging files."))
@@ -112,9 +112,6 @@ final class McpServer extends NanoHTTPD {
         synchronized(lock){
             if(name.startsWith("proxy_")||name.equals("socks5_test")||name.equals("http_proxy_test"))return proxyControl(name,a);
             LocalAdb adb=LocalAdb.get(context);
-            if(name.equals("reconnect")){
-                if(!adb.connectLocal(adbPort))throw new IOException("ADB not connected");
-            }
             switch(name){
                 case "adb_shell":{
                     String cmd=a.getString("command");
@@ -129,7 +126,8 @@ final class McpServer extends NanoHTTPD {
                     if(!result.ok())data.put("error",result.error());
                     return text(data.toString());
                 }
-                case "reconnect":return text(shell(adb,"id",4096).contains("uid=")?"device":"unknown");
+                case "reconnect":return text(AdbSessionCheck.check(adb::isConnected,
+                    ()->adb.connectLocal(adbPort),()->shell(adb,"id",4096)));
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
                 case "screenshot":{
                     byte[] png=Base64.decode(shell(adb,"screencap -p | base64",12582912),Base64.DEFAULT);
