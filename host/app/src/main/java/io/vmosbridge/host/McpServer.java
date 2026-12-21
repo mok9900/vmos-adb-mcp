@@ -121,7 +121,7 @@ final class McpServer extends NanoHTTPD {
                     if(!a.optBoolean("confirm")||cmd.length()>1024||!cmd.matches("(id|uptime|df|free|wm size|ip addr|ip route|pm list packages|dumpsys connectivity|getprop)( [A-Za-z0-9._-]+)*"))throw new IllegalArgumentException("Diagnostic command not permitted");
                     return text(shell(adb,cmd,65536));
                 }
-                case "logcat":return text(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536).replaceAll("(?i)(password|token|authorization|api[_-]?key)\\s*[:=]\\s*[^\\s]+","$1=[redacted]"));
+                case "logcat":return text(LogSanitizer.sanitize(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536)));
                 case "tcp_test":{
                     String host=a.getString("host");int port=a.getInt("port");
                     if(!host.matches("[A-Za-z0-9.-]{1,253}")||port<1||port>65535)throw new IllegalArgumentException();
