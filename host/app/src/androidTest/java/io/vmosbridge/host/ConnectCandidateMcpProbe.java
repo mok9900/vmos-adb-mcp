@@ -38,6 +38,7 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
                 return;
             }
             JSONArray tools = rpc(url,"tools/list",new JSONObject()).getJSONArray("tools");
+            verifyReadJobs(url,tools);
             int names = 0;
             for (int i = 0; i < tools.length(); i++) {
                 JSONObject tool=tools.getJSONObject(i);
@@ -82,7 +83,7 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             JSONObject closed=tcp(url,localPort);
             if(closed.getBoolean("ok") || !"connect_failed".equals(closed.getString("status")) ||
                closed.optString("error").isEmpty()) throw new AssertionError("tcp_closed");
-            result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS\nCONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS\n");
+            result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS\nCONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS\nCONNECT_LIVE_CATALOG_AND_READ_JOBS_PASS\n");
         } catch(Throwable failure) {
             // Do not log the URL, secret path, response body, or stack from the local server.
             result.putString("stream","\nCONNECT_LOCAL_MCP_PACKAGE_IDENTITY_FIXTURE_FAILED "+failure.getClass().getSimpleName()+"\n");
@@ -92,6 +93,43 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             if (server!=null) server.stop();
         }
         finish(Activity.RESULT_OK,result);
+    }
+
+    private static JSONObject data(URL url,String name,JSONObject args)throws Exception{
+        JSONObject r=rpc(url,"tools/call",new JSONObject().put("name",name).put("arguments",args));
+        JSONObject d=r.getJSONObject("structuredContent");
+        if(r.optBoolean("isError")==d.getBoolean("ok"))throw new AssertionError("result_envelope");
+        return d;
+    }
+    private static void verifyReadJobs(URL url,JSONArray tools)throws Exception{
+        JSONObject cap=data(url,"capabilities_read",new JSONObject());
+        Set<String> names=new HashSet<>();
+        for(int i=0;i<tools.length();i++){
+            String n=tools.getJSONObject(i).getString("name");
+            if(!names.add(n)||!n.equals(cap.getJSONArray("tools").getString(i)))throw new AssertionError("catalog");
+        }
+        if(cap.getInt("count")!=names.size() || !names.containsAll(Set.of("job_read","job_submit","job_cancel",
+                "session_health","capabilities_read","proxy_get_external_ip","logcat_search")))throw new AssertionError("catalog_size");
+        JSONObject health=data(url,"session_health",new JSONObject());
+        if(!health.has("heartbeat_age_ms")||!health.has("adb")||health.has("api_key"))throw new AssertionError("health");
+        JSONObject request=new JSONObject().put("recipe","health").put("key",java.util.UUID.randomUUID().toString());
+        JSONObject a=data(url,"job_submit",request);
+        JSONObject b=data(url,"job_submit",request);
+        if(a.getBoolean("duplicate")||!b.getBoolean("duplicate")||!a.getString("job").equals(b.getString("job")))
+            throw new AssertionError("job_replay");
+        JSONObject key=new JSONObject().put("job",a.getString("job"));
+        JSONObject observation=null;
+        for(int i=0;i<15;i++){
+            observation=data(url,"job_read",key);
+            if("completed".equals(observation.getString("phase")))break;
+            Thread.sleep(75);
+        }
+        if(observation.getInt("attempts")!=1||!observation.getJSONObject("result").has("tunnel"))throw new AssertionError("job_result");
+        if(data(url,"job_cancel",key).getBoolean("cancelled"))throw new AssertionError("terminal_cancel");
+        if(!"KEY_CONFLICT".equals(data(url,"job_submit",request.put("recipe","identity")).optString("error")))
+            throw new AssertionError("job_conflict");
+        if(!"INVALID_READ_JOB".equals(data(url,"job_submit",request.put("recipe","tap")).optString("error")))
+            throw new AssertionError("job_recipe");
     }
 
     private void verifyProvider(URL url,Bundle result) throws Exception {
@@ -111,7 +149,11 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             for(String key:new String[]{"host","port","user","password","credentials"}){
                 if(status.has(key))throw new AssertionError("secret_field");
             }
-            result.putString("stream","\nCONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS\n");
+            if(!"off".equals(status.getString("effective_scope"))||status.getBoolean("target_app_verified"))
+                throw new AssertionError("unverified_route");
+            if(!"LOCAL_IP_SHARE_REQUIRED".equals(data(url,"proxy_get_external_ip",new JSONObject()).optString("error")))
+                throw new AssertionError("ip_disclosure");
+            result.putString("stream","\nCONNECT_IP_SHARE_DEFAULT_DENY_PASS\nCONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS\n");
         }else{
             if(!response.optBoolean("isError")||
                !"Tool failed: SecurityException".equals(response.getJSONArray("content").getJSONObject(0).getString("text")))

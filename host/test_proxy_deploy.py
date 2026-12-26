@@ -6,7 +6,7 @@ from unittest.mock import patch
 import proxy_deploy as deploy
 
 class SafeDeploymentTest(unittest.TestCase):
-    def scenario(self, *, missing_host=False, mismatch=False, split=False,
+    def scenario(self, *, existing_only=False, pair_mismatch=False, missing_host=False, mismatch=False, split=False,
                  failed_write=False, failed_link=False, failed_commit=False,
                  ambiguous_commit=False, unavailable=False):
         events = []
@@ -32,6 +32,7 @@ class SafeDeploymentTest(unittest.TestCase):
                 return "package:/data/app/a/base.apk\npackage:/data/app/a/split.apk"
             return f"package:/data/app/{package}/base.apk"
         def fake_cert(path):
+            if pair_mismatch and "host/app" in str(path): return ("other",)
             return ("wrong",) if mismatch and Path(path).name == "host.apk" else ("same",)
         def fake_write(session, apk):
             events.append(("stage", session, str(apk)))
@@ -45,7 +46,7 @@ class SafeDeploymentTest(unittest.TestCase):
              patch.object(deploy, "launch") as launch:
             error = None
             try:
-                deploy.deploy()
+                deploy.deploy(existing_only=existing_only)
             except (RuntimeError, subprocess.SubprocessError) as exc:
                 error = exc
             return events, error, provision.call_count, launch.call_count
@@ -65,6 +66,13 @@ class SafeDeploymentTest(unittest.TestCase):
                 self.assertIn(message, str(error))
                 self.assertTrue(all(event[0] == "pull" for event in events))
                 self.assertEqual((configs, launches), (0, 0))
+
+    def test_existing_only_checks_both_packages_before_writing(self):
+        for flags in ({"missing_host": True}, {"pair_mismatch": True}):
+            events, error, configs, launches = self.scenario(existing_only=True, **flags)
+            self.assertIsNotNone(error)
+            self.assertTrue(all(event[0]=="pull" for event in events))
+            self.assertEqual((configs,launches),(0,0))
 
     def test_provision_only_for_new_host_after_commit(self):
         _, error, configs, launches = self.scenario(missing_host=True)

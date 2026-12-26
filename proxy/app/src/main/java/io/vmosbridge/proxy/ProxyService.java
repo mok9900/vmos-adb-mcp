@@ -21,6 +21,7 @@ public final class ProxyService extends VpnService {
  private static volatile boolean wholeRequested;
  private volatile boolean activeWhole;
  static boolean isWholeProfileBusy(){ProxyService x=instance;return wholeRequested||(x!=null&&x.activeWhole);}
+ static boolean isWholeApplied(){ProxyService x=instance;return x!=null&&x.active&&x.activeWhole&&!x.destroyed;}
  static boolean isRunning(){ProxyService x=instance;return x!=null&&x.active&&!x.destroyed;}
  static void request(Context c,boolean start){request(c,start,false);}
  static void requestWholeOnce(Context c){request(c,true,true);}
@@ -28,6 +29,7 @@ public final class ProxyService extends VpnService {
   new Handler(Looper.getMainLooper()).post(()->{
    if(start&&!whole&&isWholeProfileBusy())return;
    ProxyService x=instance;
+   IpShare.invalidate();
    if(whole)wholeRequested=true;
    c.getSharedPreferences("state",0).edit().putBoolean("desired",start).apply();
    try{
@@ -92,12 +94,12 @@ public final class ProxyService extends VpnService {
    tun=b.establish();if(tun==null)throw new IllegalStateException("VPN permission unavailable");
    if(cancelRun||destroyed)return;
    getSharedPreferences("state",0).edit().putString("active_apps",applied.toString()).apply();
-   activeWhole=whole;active=true;state(whole?"프로필 전체 IPv4 적용 중 (관리 앱 제외)":"프록시 적용 중");
+   IpShare.invalidate();activeWhole=whole;active=true;state(whole?"프로필 전체 IPv4 적용 중 (관리 앱 제외)":"프록시 적용 중");
    engineEntered=true;
    if(!cancelRun&&!destroyed){int rc=Tun2proxy.run("tun2proxy --tun-fd "+tun.getFd()+" --close-fd-on-drop false --proxy "+url+" --dns virtual --verbosity off --mtu 1500",(char)1500);terminal="프록시 엔진 종료 · 코드 "+rc;}
   }catch(Throwable e){terminal="연결 오류 · "+e.getClass().getSimpleName();}
   finally{
-   engineEntered=false;active=false;activeWhole=false;closeTun();
+   IpShare.invalidate();engineEntered=false;active=false;activeWhole=false;closeTun();
    getSharedPreferences("state",0).edit().putString("active_apps","[]").apply();
    final String result=terminal;
    main.post(()->{worker=null;main.removeCallbacks(cancelEngine);if(destroyed)return;if(restart){begin();}else{wholeRequested=false;getSharedPreferences("state",0).edit().putBoolean("desired",false).apply();state(cancelRun?"연결 중지됨":result);stopSelf();}});
@@ -105,5 +107,5 @@ public final class ProxyService extends VpnService {
  }
  private synchronized void closeTun(){ParcelFileDescriptor fd=tun;tun=null;if(fd!=null)try{fd.close();}catch(Exception ignored){}}
  @Override public void onRevoke(){getSharedPreferences("state",0).edit().putBoolean("desired",false).apply();stopSelf();super.onRevoke();}
- @Override public void onDestroy(){destroyed=true;cancelRun=true;active=false;wholeRequested=false;main.removeCallbacks(cancelEngine);try{Tun2proxy.stop();}catch(Throwable ignored){}closeTun();getSharedPreferences("state",0).edit().putString("active_apps","[]").putBoolean("desired",false).apply();if(instance==this)instance=null;stopForeground(true);super.onDestroy();}
+ @Override public void onDestroy(){IpShare.invalidate();destroyed=true;cancelRun=true;active=false;wholeRequested=false;main.removeCallbacks(cancelEngine);try{Tun2proxy.stop();}catch(Throwable ignored){}closeTun();getSharedPreferences("state",0).edit().putString("active_apps","[]").putBoolean("desired",false).apply();if(instance==this)instance=null;stopForeground(true);super.onDestroy();}
 }

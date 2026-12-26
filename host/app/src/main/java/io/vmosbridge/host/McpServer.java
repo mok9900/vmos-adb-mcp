@@ -22,6 +22,8 @@ final class McpServer extends NanoHTTPD {
     McpServer(Context context,int adbPort)throws IOException {
         super("127.0.0.1",0);
         this.context=context.getApplicationContext(); this.adbPort=adbPort;
+        try { ReadJobs.get(this.context).resume(this::readRecipe); }
+        catch (RuntimeException unavailable) { Log.w("VmosHost","READ_JOURNAL_UNAVAILABLE"); }
         byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);
         this.path="/"+Base64.encodeToString(secret,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING)+"/mcp";
     }
@@ -77,6 +79,11 @@ final class McpServer extends NanoHTTPD {
     private JSONArray tools()throws JSONException{
         return new JSONArray()
             .put(tool("device_info","Read this VMOS Android device information."))
+            .put(tool("capabilities_read","List tools declared by this running Connect server and its build. Client visibility can differ."))
+            .put(tool("session_health","Read tunnel heartbeat and age of last successful ADB read; never reconnects."))
+            .put(tool("job_submit","Queue one local read. recipe is health, identity or route_summary. Use an opaque 12-64 character key, reused only for the same request.","key","string","recipe","string"))
+            .put(tool("job_read","Read phase and local result by read job UUID. Results retained up to 24 hours.","job","string"))
+            .put(tool("job_cancel","Cancel a queued read or discard a running result. Terminal jobs are unchanged.","job","string"))
             .put(tool("package_identity","Read version and public signing fingerprints for VMOS Connect and VMOS Network only; no ADB or user data."))
             .put(screenTool())
             .put(tool("tap","Tap screen coordinates.","x","integer","y","integer"))
@@ -96,8 +103,10 @@ final class McpServer extends NanoHTTPD {
             .put(tool("publish_file","Copy a staged file to Download/VMOS-MCP without overwriting.","name","string"))
             .put(tool("import_file","Copy a file from Download/VMOS-MCP into staging.","name","string"))
             .put(tool("install_apk","Install a user-approved staged APK after SHA-256 verification.","name","string","sha256","string","confirm","boolean"))
-            .put(tool("adb_shell","Execute a user-approved diagnostic shell command on this device.","command","string","confirm","boolean"))
+            .put(tool("adb_shell","Run an approved exact diagnostic such as id, uptime, wm size, df /data, free or ip route. No shell expressions.","command","string","confirm","boolean"))
             .put(tool("logcat","Read recent Android error logs.","lines","integer"))
+            .put(tool("logcat_search","Search sanitized VMOS app logs by literal term. source connect or network. level I, W or E. Up to 200 recent lines.","source","string","level","string","lines","integer","term","string"))
+            .put(tool("proxy_get_external_ip","Consume the owner's one-time IP share from Network within 30 seconds. Compares a baseline and saved proxy socket only. Does not initiate traffic."))
             .put(tool("tcp_test","Test TCP connection from the protected host app.","host","string","port","integer"))
             .put(tool("socks5_test","Test saved proxy profile using SOCKS5 without returning credentials."))
             .put(tool("http_proxy_test","Test saved proxy profile using HTTP CONNECT without returning credentials."))
@@ -107,10 +116,43 @@ final class McpServer extends NanoHTTPD {
             .put(tool("proxy_set_app","Enable or disable proxy routing for one installed package using the saved proxy profile. May require Android VPN approval. Protected MCP apps cannot be selected.","package","string","enabled","boolean"))
             .put(tool("proxy_set_enabled","Start or stop proxy routing for the saved app selection. Does not bypass Android VPN approval.","enabled","boolean"));
     }
+    private JSONObject readRecipe(String recipe)throws Exception{
+        switch(recipe){
+            case "health":return DeviceReads.health(context);
+            case "identity":return PackageIdentity.all(context).put("ok",true);
+            case "route_summary":{
+                JSONObject response=proxyControl("proxy_status",new JSONObject());
+                if(response.optBoolean("isError"))return ReadJobs.error("STATUS_UNAVAILABLE");
+                JSONObject status=response.getJSONObject("structuredContent");
+                return new JSONObject().put("ok",true).put("configured",status.getBoolean("configured"))
+                    .put("tun_established",status.getBoolean("tun_established"))
+                    .put("effective_scope",status.getString("effective_scope"))
+                    .put("target_app_verified",false).put("generation",status.getLong("generation"));
+            }
+            default:throw new IllegalArgumentException();
+        }
+    }
+    private JSONObject capabilities()throws Exception{
+        JSONArray all=tools(), names=new JSONArray();
+        for(int k=0;k<all.length();k++)names.put(all.getJSONObject(k).getString("name"));
+        return new JSONObject().put("ok",true).put("tools",names).put("count",names.length())
+            .put("source_build",context.getString(R.string.vmos_source_build))
+            .put("scope","server_declarations").put("client_visibility","unknown");
+    }
     private JSONObject call(String name,JSONObject a)throws Exception{
-        if(name.equals("package_identity")) return text(PackageIdentity.all(context).toString());
-        synchronized(lock){
-            if(name.startsWith("proxy_")||name.equals("socks5_test")||name.equals("http_proxy_test"))return proxyControl(name,a);
+        switch(name){
+            case "package_identity":return text(PackageIdentity.all(context).toString());
+            case "capabilities_read":return structured(capabilities());
+            case "session_health":return structured(DeviceReads.health(context));
+            case "job_submit":return structured(ReadJobs.get(context).submit(a.getString("key"),a.getString("recipe"),this::readRecipe));
+            case "job_read":
+            case "job_cancel":return structured(ReadJobs.get(context).inspect(a.getString("job"),name.equals("job_cancel")));
+            case "proxy_diagnose":
+            case "http_proxy_test":
+            case "socks5_test":
+            case "proxy_status":
+            case "proxy_get_external_ip":return proxyControl(name,a);
+        }
             if(name.equals("tcp_test")){
                 TcpDiagnostics.Result result=TcpDiagnostics.probe(a.getString("host"),a.getInt("port"));
                 JSONObject data=new JSONObject().put("ok",result.ok()).put("stage","tcp")
@@ -118,14 +160,17 @@ final class McpServer extends NanoHTTPD {
                 if(!result.ok())data.put("error",result.error());
                 return text(data.toString());
             }
+        synchronized(lock){
+            if(name.startsWith("proxy_"))return proxyControl(name,a);
             LocalAdb adb=LocalAdb.get(context);
             switch(name){
                 case "adb_shell":{
                     String cmd=a.getString("command");
-                    if(!a.optBoolean("confirm")||cmd.length()>1024||!cmd.matches("(id|uptime|df|free|wm size|ip addr|ip route|pm list packages|dumpsys connectivity|getprop)( [A-Za-z0-9._-]+)*"))throw new IllegalArgumentException("Diagnostic command not permitted");
-                    return text(shell(adb,cmd,65536));
+                    if(!Boolean.TRUE.equals(a.opt("confirm")))throw new IllegalArgumentException("Confirmation required");
+                    return text(DeviceReads.read(adb,cmd));
                 }
-                case "logcat":return text(LogSanitizer.sanitize(shell(adb,"logcat -d -t "+Math.max(1,Math.min(200,a.getInt("lines")))+" '*:E'",65536)));
+                case "logcat":return text(DeviceReads.logs(adb,"errors","E",a.getInt("lines"),""));
+                case "logcat_search":return text(DeviceReads.logs(adb,a.getString("source"),a.getString("level"),a.getInt("lines"),a.getString("term")));
                 case "reconnect":return text(AdbSessionCheck.check(adb::isConnected,
                     ()->adb.connectLocal(adbPort),()->shell(adb,"id",4096)));
                 case "device_info":return text(new JSONObject().put("state","device").put("android",shell(adb,"getprop ro.build.version.release",4096)).put("model",shell(adb,"getprop ro.product.model",4096)).put("display",shell(adb,"wm size",4096)).toString());
@@ -197,6 +242,7 @@ final class McpServer extends NanoHTTPD {
             case "http_proxy_test":method="diagnose";b.putString("type","http");break;
             case "proxy_diagnose":method="diagnose";break;
             case "proxy_status":method="status";break;
+            case "proxy_get_external_ip":method="external_ip";break;
             case "proxy_list_apps":method="apps";break;
             case "proxy_set_app":method="set_app";b.putString("package",args.getString("package"));b.putBoolean("enabled",args.getBoolean("enabled"));break;
             case "proxy_set_enabled":method="set_enabled";b.putBoolean("enabled",args.getBoolean("enabled"));break;
@@ -205,7 +251,10 @@ final class McpServer extends NanoHTTPD {
         android.os.Bundle reply=context.getContentResolver().call(android.net.Uri.parse("content://io.vmosbridge.proxy.control"),method,null,b);
         if(reply==null||reply.getString("json")==null)throw new IOException("Proxy manager unavailable");
         JSONObject out=new JSONObject(reply.getString("json"));
-        JSONObject result=text(out.toString());if(!out.optBoolean("ok"))result.put("isError",true);return result;
+        return structured(out);
+    }
+    private static JSONObject structured(JSONObject out)throws JSONException{
+        JSONObject result=text(out.toString()).put("structuredContent",out);if(!out.optBoolean("ok"))result.put("isError",true);return result;
     }
     private static String shell(LocalAdb adb,String cmd,int max)throws Exception{return new String(adb.readService("shell:"+cmd,max),StandardCharsets.UTF_8).trim();}
     private static String run(LocalAdb adb,String cmd)throws Exception{String v=shell(adb,cmd+"; echo __VMOS_EXIT__$?",65536);if(!v.endsWith("__VMOS_EXIT__0"))throw new IOException("Android command failed");return v.substring(0,v.lastIndexOf("__VMOS_EXIT__")).trim()+"\nOK";}

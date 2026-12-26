@@ -20,7 +20,16 @@ public final class ControlProvider extends ContentProvider {
  @Override public Bundle call(String method,String ignored,Bundle extras){
   authorize();
   long token=Binder.clearCallingIdentity();
-  try{Bundle out=new Bundle();out.putString("json",handle(method,extras==null?Bundle.EMPTY:extras).toString());return out;}
+  try{
+   Bundle out=new Bundle(), args=extras==null?Bundle.EMPTY:extras;
+   JSONObject result;
+   if("external_ip".equals(method))result=IpShare.take(getContext());
+   else if("diagnose".equals(method)){
+    JSONObject cfg=Config.load(getContext());
+    result=cfg==null?error("CONFIGURE_PROXY_IN_APP_FIRST"):Diagnostics.test(cfg,args.getString("type",cfg.getString("type")));
+   }else result=handle(method,args);
+   out.putString("json",result.toString());return out;
+  }
   catch(Exception e){Bundle out=new Bundle();out.putString("json",error(e instanceof IllegalArgumentException?"INVALID_ARGUMENT":"CONTROL_FAILED").toString());return out;}
   finally{Binder.restoreCallingIdentity(token);}
  }
@@ -40,6 +49,9 @@ public final class ControlProvider extends ContentProvider {
     .put("selected",cfg==null?new JSONArray():cfg.getJSONArray("apps"))
     .put("active_apps",live?new JSONArray(prefs.getString("active_apps","[]")):new JSONArray())
     .put("desired_enabled",prefs.getBoolean("desired",false)).put("running",live)
+    .put("generation",IpShare.generation()).put("tun_established",live)
+    .put("target_app_verified",false)
+    .put("effective_scope",!live?"off":ProxyService.isWholeApplied()?"local_whole_profile_ipv4":"selected_apps")
     .put("scope",ProxyService.isWholeProfileBusy()?"local_whole_profile_ipv4":"selected_apps")
     .put("status",live?prefs.getString("status","starting"):prefs.getString("status","stopped"))
     .put("protected",new JSONArray(Arrays.asList(Config.HOST,Config.DIAG,Config.SELF)));
@@ -47,7 +59,7 @@ public final class ControlProvider extends ContentProvider {
  private synchronized JSONObject handle(String method,Bundle b)throws Exception{
   Context c=getContext();JSONObject cfg=Config.load(c);
   if(method.equals("status"))return status(cfg);
-  if(method.equals("diagnose"))return cfg==null?error("CONFIGURE_PROXY_IN_APP_FIRST"):Diagnostics.test(cfg,b.getString("type",cfg.getString("type")));
+
   if(method.equals("apps")){
    JSONObject state=status(cfg);Set<String> selected=new HashSet<>(),active=new HashSet<>();
    JSONArray sel=state.getJSONArray("selected"),act=state.getJSONArray("active_apps");
@@ -55,7 +67,8 @@ public final class ControlProvider extends ContentProvider {
    JSONArray list=new JSONArray();PackageManager pm=c.getPackageManager();
    for(ApplicationInfo a:pm.getInstalledApplications(0)){
     if(!Config.excluded(a.packageName)&&!eligible(a.packageName))continue;
-    list.put(new JSONObject().put("package",a.packageName).put("label",pm.getApplicationLabel(a)).put("protected",Config.excluded(a.packageName)).put("selected",selected.contains(a.packageName)).put("active",active.contains(a.packageName)));
+    list.put(new JSONObject().put("package",a.packageName).put("label",pm.getApplicationLabel(a)).put("protected",Config.excluded(a.packageName)).put("selected",selected.contains(a.packageName)).put("active",ProxyService.isWholeApplied()&&!Config.excluded(a.packageName)?JSONObject.NULL:active.contains(a.packageName))
+      .put("route_evidence","unverified"));
    }return state.put("apps",list);
   }
   if(!method.equals("set_app")&&!method.equals("set_enabled"))return error("UNKNOWN_ACTION");
@@ -69,11 +82,11 @@ public final class ControlProvider extends ContentProvider {
    String pkg=b.getString("package");if(!eligible(pkg))return error("APP_NOT_ELIGIBLE_OR_PROTECTED");
    LinkedHashSet<String> selected=new LinkedHashSet<>();JSONArray a=cfg.getJSONArray("apps");for(int i=0;i<a.length();i++)selected.add(a.getString(i));
    boolean changed=enable?selected.add(pkg):selected.remove(pkg);
-   if(changed){cfg.put("apps",new JSONArray(selected));Config.save(c,cfg);}
    boolean desired=c.getSharedPreferences("state",0).getBoolean("desired",false);
    // Adding an app requests routing now; removing the last app stops the VPN.
    boolean start=!selected.isEmpty()&&(enable||desired||ProxyService.isRunning());
    if(start&&VpnService.prepare(c)!=null)return status(cfg).put("ok",false).put("error","VPN_USER_APPROVAL_REQUIRED");
+   if(changed){cfg.put("apps",new JSONArray(selected));Config.save(c,cfg);}
    ProxyService.request(c,start);return status(cfg).put("accepted",true).put("pending",true);
   }
   if(enable&&cfg.getJSONArray("apps").length()==0)return error("SELECT_APPS_FIRST");

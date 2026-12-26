@@ -25,6 +25,7 @@ final class Config {
   validate(j);Cipher x=Cipher.getInstance("AES/GCM/NoPadding");x.init(Cipher.ENCRYPT_MODE,key());
   JSONObject enc=new JSONObject().put("iv",Base64.encodeToString(x.getIV(),2)).put("data",Base64.encodeToString(x.doFinal(j.toString().getBytes(StandardCharsets.UTF_8)),2));
   if(!c.getSharedPreferences("secure",0).edit().putString("config",enc.toString()).commit())throw new java.io.IOException("Save failed");
+  IpShare.invalidate();
  }
  static synchronized JSONObject load(Context c)throws Exception{
   String raw=c.getSharedPreferences("secure",0).getString("config",null);if(raw==null)return null;

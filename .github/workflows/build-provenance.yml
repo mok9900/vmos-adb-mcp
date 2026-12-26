@@ -79,6 +79,16 @@ jobs:
           fi
           "$apksigner" verify --verbose --print-certs "$inspector" > provenance/inspector-SIGNATURE-VERIFICATION.txt
           cp "$inspector" provenance/inspector-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, xml.etree.ElementTree as ET
+          counts={}
+          for module in ('host','proxy'):
+              suites=[ET.parse(f).getroot() for f in pathlib.Path(module+'/app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+              assert suites and all(int(t.get("failures"))==int(t.get("errors"))==0 for t in suites)
+              counts[module]=sum(int(t.get("tests"))-int(t.get("skipped",0)) for t in suites)
+          print("PASSED_ANDROID_UNIT_TESTS",counts)
+          pathlib.Path('provenance/unit-tests.json').write_text(json.dumps(counts))
+          PY
           cd provenance
           sha256sum *-debug.apk > SHA256SUMS.txt
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
@@ -326,6 +336,7 @@ jobs:
           a shell am instrument -w io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/connect-local-mcp-probe.txt
           grep -Fx CONNECT_LOCAL_MCP_PACKAGE_IDENTITY_DISCOVERY_AND_CALL_PASS connect-ui-evidence/connect-local-mcp-probe.txt
+          grep -Fx CONNECT_LIVE_CATALOG_AND_READ_JOBS_PASS connect-ui-evidence/connect-local-mcp-probe.txt
           grep -Fx CONNECT_LOCAL_MCP_TCP_OPEN_AND_CLOSED_PASS connect-ui-evidence/connect-local-mcp-probe.txt
           a shell am instrument -w -e proxy_status deny io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/proxy-status-different-signer.txt
@@ -436,6 +447,7 @@ jobs:
           a install --no-incremental connect-ui-fixture/proxy-matching-host-fixture.apk
           a shell am instrument -w -e proxy_status allow io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/proxy-status-matching-signer.txt
+          grep -Fx CONNECT_IP_SHARE_DEFAULT_DENY_PASS connect-ui-evidence/proxy-status-matching-signer.txt
           grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS connect-ui-evidence/proxy-status-matching-signer.txt
           python3 host/test_connect_network_status_ui.py allowed connect-ui-evidence/network-status-allowed.xml
       - name: Verify Connect labels missing and stale heartbeat evidence accurately

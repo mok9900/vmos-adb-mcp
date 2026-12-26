@@ -17,7 +17,7 @@ public final class DiagnosticsTest {
                 return null;
             });
             Thread t=new Thread(work); t.setDaemon(true); t.start();
-            JSONObject r=Diagnostics.test(new JSONObject().put("host",listener.getInetAddress().getHostAddress())
+            JSONObject r=Diagnostics.test(new JSONObject().put("type",proto).put("host",listener.getInetAddress().getHostAddress())
                 .put("port",listener.getLocalPort()).put("user",user).put("password","fixture-only"),proto);
             work.get(6,TimeUnit.SECONDS);
             assertTrue(r.getBoolean("tcp"));

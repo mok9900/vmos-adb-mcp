@@ -73,6 +73,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
         if (isConnected()) disconnect();
         return connect("127.0.0.1", port);
     }
+    static volatile long lastReadElapsed;
     synchronized byte[] readService(String service, int maxBytes) throws Exception {
         if (!service.startsWith("shell:")) throw new IOException("Unsupported service");
         // Vendor adbd has exhibited failures when reusing consecutive short-lived shell streams.
@@ -104,6 +105,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
                             int outputEnd=at;
                             if(outputEnd>0&&v[outputEnd-1]==10)outputEnd--;
                             if(outputEnd>0&&v[outputEnd-1]==13)outputEnd--;
+                            lastReadElapsed=android.os.SystemClock.elapsedRealtime();
                             return java.util.Arrays.copyOf(v,outputEnd);
                         }
                     }
@@ -112,7 +114,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
             byte[] v=out.toByteArray();int at=find(v,markerBytes,0);
             if(at>=0){
                 String rc=new String(v,at+markerBytes.length,v.length-at-markerBytes.length,java.nio.charset.StandardCharsets.US_ASCII).trim();
-                if(rc.equals("0"))return java.util.Arrays.copyOf(v,at);
+                if(rc.equals("0")){lastReadElapsed=android.os.SystemClock.elapsedRealtime();return java.util.Arrays.copyOf(v,at);}
             }
             throw new IOException("ADB shell completion marker missing");
         } finally {try{disconnect();}catch(IOException ignored){}}

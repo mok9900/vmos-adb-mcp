@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
         networkStatusButton=design.button(settings,"Network 상태",false,this::openNetworkStatus);
         LinearLayout extras=design.card(root);
         design.text(extras,"입력 및 기기",17,Design.INK,true);
+        design.button(extras,"기기 진단 · ADB / Logcat / TCP",false,()->startActivity(new Intent(this,DiagnosticActivity.class)));
         design.button(extras,"한글 입력기 설정",false,()->startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)));
         design.button(extras,"입력 테스트",false,()->{
             EditText e=new EditText(this);e.setHint("테스트 문구 입력");e.setInputType(InputType.TYPE_CLASS_TEXT);e.setSingleLine(true);

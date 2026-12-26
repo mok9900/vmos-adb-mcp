@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths: ['host/**','proxy/**','.github/workflows/proxy-mcp-integration.yml']
   workflow_dispatch:
+    inputs:
+      deploy_existing_pair:
+        description: 'Upgrade both existing packages after confirming the signing and recovery plan'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -47,17 +52,22 @@ jobs:
           test -n "$so"
           mkdir -p proxy/app/src/main/jniLibs/arm64-v8a
           cp "$so" proxy/app/src/main/jniLibs/arm64-v8a/
+      - name: Verify update policy and Android unit tests
+        run: |
+          python3 -m unittest discover -s host -p test_proxy_deploy.py -v
+          gradle -p host :app:testDebugUnitTest --no-daemon
+          gradle -p proxy :app:testDebugUnitTest --no-daemon
       - name: Compile both APKs
         run: |
           gradle -p host :app:assembleDebug --no-daemon
           gradle -p proxy :app:assembleDebug --no-daemon
-      - name: Optionally sign both with dedicated persistent key
+      - name: Sign both with dedicated persistent key
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_existing_pair
         env:
           SIGNING_KEY: ${{ secrets.VMOS_ANDROID_SIGNING_KEY_B64 }}
           SIGNING_PASSWORD: ${{ secrets.VMOS_ANDROID_SIGNING_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$SIGNING_KEY" ] && [ -z "$SIGNING_PASSWORD" ]; then echo 'Development signatures only; permanent key not configured'; exit 0; fi
           test -n "$SIGNING_KEY" && test -n "$SIGNING_PASSWORD"
           umask 077
           key="$RUNNER_TEMP/android-signing.p12"
@@ -75,19 +85,17 @@ jobs:
           path: |
             host/app/build/outputs/apk/debug/app-debug.apk
             proxy/app/build/outputs/apk/debug/app-debug.apk
-      - name: Deploy without deleting configured apps or user files
+      - name: Upgrade existing same-signer pair only
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_existing_pair
         env:
           VMOS_SSH_HOST: ${{ secrets.VMOS_SSH_HOST }}
           VMOS_SSH_PASSWORD: ${{ secrets.VMOS_SSH_PASSWORD }}
-          OPENAI_TUNNEL_ID: ${{ secrets.OPENAI_TUNNEL_ID }}
-          CONTROL_PLANE_API_KEY: ${{ secrets.OPENAI_TUNNEL_API_KEY }}
         run: |
           set -euo pipefail
-          test -n "$OPENAI_TUNNEL_ID" && test -n "$CONTROL_PLANE_API_KEY"
           sudo apt-get update -qq
           sudo apt-get install -y -qq adb sshpass
           adb start-server >/dev/null
-          env -u OPENAI_TUNNEL_ID -u CONTROL_PLANE_API_KEY bash bridge.sh &
+          bash bridge.sh &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
           unset VMOS_SSH_HOST VMOS_SSH_PASSWORD
@@ -97,15 +105,5 @@ jobs:
             sleep 2
           done
           test "$(adb -s localhost:54231 get-state)" = device
-          python host/proxy_deploy.py
-          unset OPENAI_TUNNEL_ID CONTROL_PLANE_API_KEY
-          for i in {1..40}; do
-            if adb -s localhost:54231 logcat -d -s VmosHost:I | grep -q NATIVE_TUNNEL_READY; then
-              python host/proxy_smoke.py
-              echo 'PROXY_INTEGRATION_PASS'
-              exit 0
-            fi
-            sleep 4
-          done
-          echo 'Host readiness not observed'
-          exit 1
+          python host/proxy_deploy.py --existing-only
+          echo "PACKAGE_UPDATE_COMMITTED_CHECK_LIVE_SESSION_SEPARATELY"

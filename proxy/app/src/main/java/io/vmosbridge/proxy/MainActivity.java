@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle b){
   super.onCreate(b);design=new Design(this);LinearLayout root=design.root();
   design.text(root,"VMOS Network",27,Design.INK,true);
-  design.text(root,"앱별 네트워크 관리",14,Design.MUTED,false);
+  design.text(root,"프록시 및 적용 범위",14,Design.MUTED,false);
   design.text(root,"소스 빌드: "+getString(R.string.vmos_source_build),12,Design.MUTED,false);
   LinearLayout summary=design.card(root);
   design.text(summary,"프록시 상태",13,Design.MUTED,true);
@@ -30,10 +30,8 @@ public final class MainActivity extends Activity {
   design.button(summary,"저장하고 연결",true,()->save(true));
   design.button(summary,"연결 중지",false,()->ProxyService.request(this,false));
   design.button(summary,"이 프로필 전체 IPv4 프록시 연결",false,this::confirmWholeProfile);
-  design.button(summary,"저장된 프록시 연결 검사",false,()->{
-   android.app.ProgressDialog progress=android.app.ProgressDialog.show(this,"연결 검사","서버 응답 확인 중",true,false);
-   new Thread(()->{String result;try{JSONObject cfg=Config.load(this);result=cfg==null?"저장된 설정이 없습니다.":Diagnostics.test(cfg,cfg.getString("type")).toString(2);}catch(Exception e){result="검사 실패: "+e.getClass().getSimpleName();}final String report=result;runOnUiThread(()->{progress.dismiss();new AlertDialog.Builder(this).setTitle("연결 검사 결과").setMessage(report).setPositiveButton("닫기",null).show();});}).start();
-  });
+  design.button(summary,"저장된 프록시 연결 검사",false,()->ProbeDialog.run(this,false));
+  design.button(summary,"외부 IPv4 비교",false,()->ProbeDialog.consent(this));
   LinearLayout l=design.card(root);
   design.text(l,"서버 설정",17,Design.INK,true);
   design.text(l,"프록시 유형",13,Design.INK,true);
@@ -46,7 +44,7 @@ public final class MainActivity extends Activity {
   LinearLayout apps=design.card(root);
   design.text(apps,"적용 앱",17,Design.INK,true);
   count=design.text(apps,"선택된 앱  0개",15,Design.INK,true);
-  design.text(apps,"선택하지 않은 앱은 직접 연결됩니다. 기기 관리 앱은 보호 대상입니다.",13,Design.MUTED,false);
+  design.text(apps,"선택 앱 모드에서만 이 목록이 적용됩니다. 기기 관리 앱은 보호 대상입니다.",13,Design.MUTED,false);
   design.button(apps,"적용 앱 선택",false,this::choose);
   design.button(apps,"설정 저장",false,()->save(false));
   design.button(apps,"연결 도움말",false,()->new AlertDialog.Builder(this).setTitle("연결 도움말").setMessage("외부 프록시 서버 정보를 입력하고 적용 앱을 선택하세요. 최초 연결 시 Android VPN 승인이 필요합니다. 다른 VPN과 동시에 사용할 수 없습니다. 앱별 설정 변경 시 네트워크가 잠시 끊길 수 있습니다. HTTP CONNECT는 TCP용이며 UDP·IPv6 지원에 제한이 있습니다. VPN 적용 상태는 외부 IP 검증 결과와 다를 수 있습니다.").setPositiveButton("닫기",null).show());
@@ -55,8 +53,9 @@ public final class MainActivity extends Activity {
  private void refreshStatus(){
   var pref=getSharedPreferences("state",0);String s=pref.getString("status","연결 중지됨");boolean live=ProxyService.isRunning();int n=0;
   try{if(live)n=new JSONArray(pref.getString("active_apps","[]")).length();}catch(Exception ignored){}
-  update(state,s);state.setTextColor(live?Design.GREEN:s.contains("오류")||s.contains("종료")?Design.AMBER:Design.INK);
-  update(activeCount,live&&ProxyService.isWholeProfileBusy()?"프로필 전체 IPv4 · 관리 앱 제외":"현재 적용  "+n+"개"+(live?" · 외부 IP 확인 필요":""));
+  if(!live&&s.contains("적용 중"))s="현재 연결 미확인";
+  update(state,s);state.setTextColor(live?Design.BLUE:s.contains("오류")||s.contains("종료")?Design.AMBER:Design.INK);
+  update(activeCount,live&&ProxyService.isWholeApplied()?"프로필 전체 IPv4 · 관리 앱 제외 · 경로 미검증":"현재 적용  "+n+"개"+(live?" · 외부 IP 확인 필요":""));
  }
  private void refreshSelection(){
   try{JSONObject c=Config.load(this);if(c==null)return;JSONArray a=c.getJSONArray("apps");String snapshot=a.toString();if(!snapshot.equals(lastSavedApps)){lastSavedApps=snapshot;chosen.clear();for(int i=0;i<a.length();i++)if(!Config.excluded(a.getString(i)))chosen.add(a.getString(i));}}catch(Exception ignored){}
@@ -94,6 +93,9 @@ public final class MainActivity extends Activity {
    }).show();
  }
  private void save(boolean connect){
+  if(connect&&ProxyService.isWholeProfileBusy()){
+   Toast.makeText(this,"프로필 전체 연결을 먼저 중지하세요.",Toast.LENGTH_SHORT).show();return;
+  }
   try{JSONObject j=new JSONObject().put("type",type.getSelectedItemPosition()==0?"socks5":"http").put("host",host.getText().toString().trim()).put("port",Integer.parseInt(port.getText().toString().trim())).put("user",user.getText().toString()).put("password",password.getText().toString()).put("apps",new JSONArray(chosen));Config.save(this,j);
    if(connect&&chosen.isEmpty()){Toast.makeText(this,"적용할 앱을 선택하세요.",Toast.LENGTH_SHORT).show();return;}if(connect){Intent permission=VpnService.prepare(this);if(permission!=null)startActivityForResult(permission,81);else ProxyService.request(this,true);}else Toast.makeText(this,"저장 완료",Toast.LENGTH_SHORT).show();
   }catch(Exception e){Toast.makeText(this,"서버 주소, 포트, 인증 정보 및 적용 앱을 확인하세요.",Toast.LENGTH_LONG).show();}

@@ -35,16 +35,20 @@ def provision():
     raw=json.dumps({"tunnel_id":os.environ["OPENAI_TUNNEL_ID"],"api_key":os.environ["CONTROL_PLANE_API_KEY"]}).encode()
     run("shell","-T","run-as "+HOST+" sh -c 'umask 077; mkdir -p files; cat > files/bootstrap.json'",input=raw,check=True,stdout=subprocess.DEVNULL)
 def launch():
-    adb("shell","run-as "+HOST+" touch files/extended-test-enabled")
-    adb("logcat","-c")
     adb("shell","am","start","-W","-n",HOST+"/.MainActivity")
 
-def plan(tmp):
+def plan(tmp, existing_only=False):
+    candidate_signers = None
     plans=[]
     for pkg,app in ((PROXY,"proxy"),(HOST,"host")):
         apk=pathlib.Path(app+"/app/build/outputs/apk/debug/app-debug.apk")
         new_signers=cert(apk)
+        if candidate_signers is not None and candidate_signers != new_signers:
+            raise RuntimeError("Candidate pair has different signers; control IPC would be denied")
+        candidate_signers = new_signers
         paths=shell("pm path "+pkg).splitlines()
+        if existing_only and not paths:
+            raise RuntimeError("Missing installed package; no changes made")
         if paths:
             if len(paths)!=1 or not paths[0].startswith("package:"):
                 raise RuntimeError("Unexpected or split installed APK; no changes made: "+pkg)
@@ -100,9 +104,9 @@ def install_pair(plans):
                 with suppress(RuntimeError, OSError, subprocess.SubprocessError):
                     adb("shell", "pm", "install-abandon", session)
 
-def deploy():
+def deploy(existing_only=False):
     with tempfile.TemporaryDirectory() as tmp:
-        plans = plan(tmp)
+        plans = plan(tmp, existing_only)
     install_pair(plans)
     if not plans[-1][2]:
         provision()
@@ -110,4 +114,9 @@ def deploy():
     print("BOTH_APKS_INSTALLED")
 
 if __name__=="__main__":
-    deploy()
+    import argparse
+    cli = argparse.ArgumentParser()
+    mode=cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--existing-only", action="store_true")
+    mode.add_argument("--provision-new", action="store_true")
+    deploy(existing_only=cli.parse_args().existing_only)
