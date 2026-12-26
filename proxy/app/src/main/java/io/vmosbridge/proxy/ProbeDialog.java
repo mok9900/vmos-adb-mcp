@@ -39,8 +39,7 @@ final class ProbeDialog {
                         return;
                     }
                     if(compare) display(a,receipt);
-                    else new AlertDialog.Builder(a).setTitle(result.optBoolean("ok")?"HTTPS 응답 확인":"연결 검사 결과")
-                        .setMessage(result.toString()).setPositiveButton("닫기",null).show();
+                    else diagnostic(a,result);
                 });
             }catch(Exception e){
                 a.runOnUiThread(()->{
@@ -50,6 +49,45 @@ final class ProbeDialog {
                 });
             }
         },"network-check").start();
+    }
+    private static void diagnostic(Activity a,JSONObject r){
+        String stage=r.optString("failed_stage","");
+        boolean ok=r.optBoolean("ok");
+        String title=ok?"HTTPS 응답 확인":switch(stage){
+            case "DNS" -> "서버 주소 확인 필요";
+            case "TCP" -> "서버 연결 실패";
+            case "AUTH" -> "인증 확인 필요";
+            case "PROTOCOL" -> "프록시 응답 형식 오류";
+            case "CONNECT" -> "목적지 연결 실패";
+            case "TLS" -> "TLS 연결 실패";
+            case "HTTPS" -> "HTTPS 응답 오류";
+            default -> "검사를 완료하지 못했습니다";
+        };
+        String auth=switch(r.optString("auth_status")){
+            case "credentials_verified" -> "사용자 인증 성공";
+            case "rejected","rejected_or_unsupported" -> "거부 또는 미지원";
+            case "no_acceptable_method" -> "지원 방식 불일치";
+            case "required" -> "인증 필요";
+            case "not_required_for_connect","not_requested" -> "인증 요청 없음";
+            case "credentials_sent_connect_accepted" -> "인증 정보 전송 후 연결 허용";
+            default -> "미확인";
+        };
+        String message=switch(r.optString("error")){
+            case "NO_PROFILE" -> "프록시 설정을 먼저 저장하세요.";
+            case "PROBE_BUSY" -> "진행 중인 검사가 끝난 뒤 다시 시도하세요.";
+            case "DEADLINE" -> "응답 시간이 초과되었습니다.";
+            default -> ("http".equals(r.optString("protocol"))?"HTTP CONNECT":"SOCKS5")
+                +"   ·   "+r.optLong("elapsed_ms")+" ms\n\n"
+                +"서버 응답     "+(r.optBoolean("tcp")?"연결됨":"미확인")
+                +"\n인증             "+auth
+                +"\n목적지         "+(r.optBoolean("connect")?"연결됨":"미확인")
+                +"\nHTTPS         "+(r.has("https_status")?r.optInt("https_status"):"미확인")
+                +"\n\n저장한 프록시를 검사했습니다. 적용 앱의 통신 경로는 별도 확인이 필요합니다.";
+        };
+        new AlertDialog.Builder(a).setTitle(title).setMessage(message)
+            .setNeutralButton("상세 기록",(d,w)->new AlertDialog.Builder(a)
+                .setTitle("진단 기록").setMessage(r.toString()).setPositiveButton("닫기",null).show())
+            .setPositiveButton("닫기",null).show();
     }
     private static String path(JSONObject result,String label,String field){
         JSONObject part=result.optJSONObject(field);

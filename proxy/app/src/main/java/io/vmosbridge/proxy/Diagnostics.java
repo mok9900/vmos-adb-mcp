@@ -43,6 +43,10 @@ final class Diagnostics {
   finally {baseline.close();tunnel.close();}
  }
  private static JSONObject probe(JSONObject cfg,String type,boolean direct,Socket s,String target,boolean ip)throws Exception{
+  return probe(cfg,type,direct,s,target,ip,(SSLSocketFactory)SSLSocketFactory.getDefault());
+ }
+ // Test seam for a loopback TLS fixture. All production callers use the system trust store above.
+ static JSONObject probe(JSONObject cfg,String type,boolean direct,Socket s,String target,boolean ip,SSLSocketFactory factory)throws Exception{
   JSONObject r=new JSONObject().put("ok",false).put("protocol",direct?"direct":type).put("auth_status","not_reached");
   String stage="DNS";long start=TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
   try{
@@ -86,7 +90,7 @@ final class Diagnostics {
    r.put("connect",true);
    }
    stage="TLS";
-   SSLSocket ssl=(SSLSocket)((SSLSocketFactory)SSLSocketFactory.getDefault()).createSocket(s,target,443,true);
+   SSLSocket ssl=(SSLSocket)factory.createSocket(s,target,443,true);
    SSLParameters params=ssl.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");ssl.setSSLParameters(params);ssl.setSoTimeout(5000);ssl.startHandshake();r.put("tls",true);
    stage="HTTPS";
    try(SSLSocket channel=ssl){

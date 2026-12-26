@@ -447,9 +447,12 @@ jobs:
           a install --no-incremental connect-ui-fixture/proxy-matching-host-fixture.apk
           a shell am instrument -w -e proxy_status allow io.vmosbridge.host.test/io.vmosbridge.host.ConnectCandidateMcpProbe \
             | tr -d '\r' | tee connect-ui-evidence/proxy-status-matching-signer.txt
+          grep -Fx CONNECT_READ_JOB_PERSISTS_AFTER_UPGRADE_PASS connect-ui-evidence/proxy-status-matching-signer.txt
           grep -Fx CONNECT_IP_SHARE_DEFAULT_DENY_PASS connect-ui-evidence/proxy-status-matching-signer.txt
           grep -Fx CONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS connect-ui-evidence/proxy-status-matching-signer.txt
           python3 host/test_connect_network_status_ui.py allowed connect-ui-evidence/network-status-allowed.xml
+      - name: Exercise diagnostics and IPv4 consent screens without external traffic
+        run: python3 host/diagnostic_screens.py connect-ui-evidence
       - name: Verify Connect labels missing and stale heartbeat evidence accurately
         run: |
           set -euo pipefail
@@ -951,6 +954,8 @@ jobs:
               enter_fixture_endpoint(f"{alias}:{auth_proxy.server_address[1]}:fixtureuser:{password}")
               tap(label("설정 저장",1)[1])
               tap(label("저장된 프록시 연결 검사",-1)[1])
+              _, detail = label("상세 기록")
+              tap(detail)
               _, node = find(lambda n:n.get("package")==pkg and (n.get("text") or "").lstrip().startswith("{"))
               report=json.loads(node.get("text"))
               assert not tun_state(), "Diagnostic must not change VPN routing"
@@ -1027,6 +1032,12 @@ jobs:
                       raise SystemExit("Missing Connect heartbeat evidence")
           if "data_marker_preserved=true" not in (connect/"connect-upgrade.txt").read_text().splitlines():
               raise SystemExit("Missing Connect update marker")
+          for name, marker in (("connect-local-mcp-probe.txt","CONNECT_LIVE_CATALOG_AND_READ_JOBS_PASS"),
+                               ("proxy-status-matching-signer.txt","CONNECT_IP_SHARE_DEFAULT_DENY_PASS")):
+              if marker not in (connect/name).read_text().splitlines(): raise SystemExit("Missing MCP evidence")
+          for ui in ("connect-diagnostics", "network-home", "network-ip-consent"):
+              if not (connect/(ui+".png")).read_bytes().startswith(bytes.fromhex("89504e470d0a1a0a")):
+                  raise SystemExit("Missing fixture screen")
           source = (provenance/"SOURCE_COMMIT.txt").read_text().strip()
           if source != os.environ["GITHUB_SHA"] or not re.fullmatch("[a-f0-9]{40}",source):
               raise SystemExit("Artifact source identifier mismatch")
@@ -1037,7 +1048,7 @@ jobs:
               "scope": "disposable_android_and_JVM_only",
               "source_commit": source,
               "run_id": os.environ["GITHUB_RUN_ID"],
-              "passed": [*checks, "connect_health_labels", "same_fixture_signer_data_retention"],
+              "passed": [*checks, "connect_health_labels", "same_fixture_signer_data_retention", "read_jobs", "ip_default_deny", "diagnostic_screens"],
               "ci_key_presence_state": signing["status"],
               "production_update_authorized": False,
               "operating_device_signers_verified": False,

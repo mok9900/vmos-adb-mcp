@@ -69,6 +69,7 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             if (rows.length()!=2 || signers.size()!=2 ||
                 !packages.equals(Set.of("io.vmosbridge.host","io.vmosbridge.proxy")))
                 throw new AssertionError("package_allowlist");
+            verifyCancellation();
             int localPort;
             try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {
                 listener.setSoTimeout(3500);
@@ -112,7 +113,7 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
                 "session_health","capabilities_read","proxy_get_external_ip","logcat_search")))throw new AssertionError("catalog_size");
         JSONObject health=data(url,"session_health",new JSONObject());
         if(!health.has("heartbeat_age_ms")||!health.has("adb")||health.has("api_key"))throw new AssertionError("health");
-        JSONObject request=new JSONObject().put("recipe","health").put("key",java.util.UUID.randomUUID().toString());
+        JSONObject request=new JSONObject().put("recipe","health").put("key","read_fixture_001");
         JSONObject a=data(url,"job_submit",request);
         JSONObject b=data(url,"job_submit",request);
         if(a.getBoolean("duplicate")||!b.getBoolean("duplicate")||!a.getString("job").equals(b.getString("job")))
@@ -132,8 +133,36 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
             throw new AssertionError("job_recipe");
     }
 
+    private void verifyCancellation()throws Exception{
+        ReadJobs db=ReadJobs.get(getTargetContext());
+        java.util.concurrent.CountDownLatch started=new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch gate=new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch barrier=new java.util.concurrent.CountDownLatch(1);
+        ReadJobs.Reader slow=recipe->{
+            if("identity".equals(recipe)){started.countDown();gate.await(4,java.util.concurrent.TimeUnit.SECONDS);}
+            else barrier.countDown();
+            return new JSONObject().put("ok",true);
+        };
+        String id=db.submit("slow_fixture_010","identity",slow).getString("job");
+        if(!started.await(2,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("slow_job_start");
+        try{
+            String queued=db.submit("wait_fixture_011","identity",slow).getString("job");
+            if(!db.inspect(queued,true).getBoolean("cancelled")||!db.inspect(id,true).getBoolean("cancelled"))
+                throw new AssertionError("cancel");
+            db.submit("barrier_fixture_012","health",slow);
+        }finally{gate.countDown();}
+        if(!barrier.await(2,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("barrier");
+        JSONObject finalState=db.inspect(id,false);
+        if(!"cancelled".equals(finalState.getString("phase"))||finalState.has("result"))
+            throw new AssertionError("late_result");
+    }
+
     private void verifyProvider(URL url,Bundle result) throws Exception {
         final boolean expected = "allow".equals(proxyMode);
+        JSONObject previous=data(url,"job_submit",new JSONObject().put("key","read_fixture_001").put("recipe","health"));
+        if(!previous.getBoolean("duplicate")||previous.getInt("attempts")!=1||
+            !"completed".equals(previous.getString("phase")))
+            throw new AssertionError("read_job_did_not_survive_process_change");
         final android.content.pm.PackageManager pm=getTargetContext().getPackageManager();
         final boolean same = pm.checkSignatures("io.vmosbridge.host","io.vmosbridge.proxy")
              == android.content.pm.PackageManager.SIGNATURE_MATCH;
@@ -153,7 +182,7 @@ public final class ConnectCandidateMcpProbe extends Instrumentation {
                 throw new AssertionError("unverified_route");
             if(!"LOCAL_IP_SHARE_REQUIRED".equals(data(url,"proxy_get_external_ip",new JSONObject()).optString("error")))
                 throw new AssertionError("ip_disclosure");
-            result.putString("stream","\nCONNECT_IP_SHARE_DEFAULT_DENY_PASS\nCONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS\n");
+            result.putString("stream","\nCONNECT_IP_SHARE_DEFAULT_DENY_PASS\nCONNECT_READ_JOB_PERSISTS_AFTER_UPGRADE_PASS\nCONNECT_LOCAL_MCP_PROXY_STATUS_MATCHING_SIGNER_PASS\n");
         }else{
             if(!response.optBoolean("isError")||
                !"Tool failed: SecurityException".equals(response.getJSONArray("content").getJSONObject(0).getString("text")))
