@@ -1,6 +1,26 @@
 # VMOS verification queue
 
-Scope: build and test in `fix/apk-build-provenance`. Keep production packages, app data, tunnel, credentials and VPN untouched while verifying. Owner correction: use the already installed VMOS Connect and its existing tunnel for operating-device access, not a separate inspector or web-console path. As of 14:57 KST Connect 0.6.0 shows NATIVE_TUNNEL_READY with zero retries and no signing-information menu; the live connector does not expose package_identity. Candidate MainActivity already contains the read-only signing menu; next run an isolated UI smoke test of that actual Connect candidate and keep existing-signature requirements before any upgrade. Standalone inspector CI is retained as exploratory evidence only; do not ship or install it on the operating phone under this direction.
+## Candidate checkpoint · 2026-12-26
+
+The tested Android source is [032974f3](https://github.com/mok9900/vmos-adb-mcp/tree/032974f3bed6d6861a39c1109edaa3d6e43d4538). [Run 51899513120](https://github.com/mok9900/vmos-adb-mcp/actions/runs/51899513120) passed all six jobs. The APKs target Android 11 or later, arm64-v8a. They use a temporary CI debug identity. The x86_64 Android 11 fixtures are separate builds. The operating phone received no APK, new tunnel settings or VPN changes.
+
+| Scope | Result | Reproducible evidence |
+|---|---|---|
+| Connect 0.7.0 and Network 0.4.0 | 18 host and 13 proxy unit tests passed. Both candidate APKs passed v2 verification and use the same certificate. | Build artifact 17892808525, job 160459442145. This does not identify installed signers. |
+| Connect UI and local MCP | Diagnostics menu, IP consent cancellation, local TCP, signature-dependent IPC, job de-duplication, cancellation, upgrade retention, default IP denial and heartbeat labels passed. | Job 160460107353, artifact 17893615719. |
+| Network native VPN | Selected app vs direct app, whole-profile IPv4 with management exclusion, SOCKS5 rejection and success, virtual DNS, HTTP CONNECT and Android consent teardown passed. | Job 160460107394, artifact 17893416212. All traffic tests used controlled fixtures. |
+| Evidence and release gate | 10 groups passed. Permanent CI signing configuration was absent. Deployment remains disabled. | Job 160461896316, artifact 17893676366. |
+| Private client | VMOSADB 1.1.0 adds readback checks and resumption guidance. Its existing app binding was preserved. The client had 9 callable tools when observed. | Client release checked separately. The candidate Connect server declares 37 tools. Verify client discovery again after an authorized backend update. |
+
+### Next checks
+
+1. Preserve the existing Connect app, tunnel and data. Establish the public signing identity of each installed package via an authorized read path. The earlier device build has no signing menu. Historical artifacts are insufficient to identify an installed APK.
+2. Verify a compatible persistent signing identity and a data-preserving rollback plan before a production release. The updated deployment workflow on this branch requires explicit dispatch on main after review, configuration and signing checks. This branch has not changed the workflow currently on main.
+3. After any authorized release, check server capabilities and client discovery separately. Verify external IP sharing locally with consent, then verify the target app route independently. Exclude raw IPs, secrets, endpoint details, original logs and full UI dumps from this queue.
+
+## Historical evidence
+
+The rows below describe earlier runs and the scope at that time.
 
 | State | Task | Evidence / gate |
 |---|---|---|
@@ -49,7 +69,3 @@ Scope: build and test in `fix/apk-build-provenance`. Keep production packages, a
 | DONE (isolated Android UI) | Read-only Network status in Connect UI | Run 50925723069 job 157206217173 emitted denied, absent and allowed UI markers. Matching-signature Connect displayed stopped and unconfigured; different signer and absent app displayed distinct explanations. Operating Connect was not updated. |
 | BLOCKED | Production update | Only after verified same signing identity, or a separately proved data-preserving migration. Never uninstall the active apps. |
 | BLOCKED | Live app routing, system-wide policy, reconnect tests | Require a disposable instance or an independently verified non-disruptive test path. Existing tests do not prove live HTTPS or VPN routing. |
-
-Current next gate: the owner was asked on Dec 22 09:00 KST only whether a prior build environment or backup exists, not to send any key material. Independent candidate checks are current. Do not manufacture progress by re-running passed fixtures. If an owner-identified authorized backup or supported live readback appears, validate only the public signer fingerprint first, compare to staged APKs, and preserve the current VMOS apps and tunnel. If no gate changes, keep checks quiet.
-
-On each resumption, check the latest branch run and select feasible pending work. The evidence job starts automatically when the emulator job succeeds. Dot connector discovery currently offers only GitHub pull-request events, not Actions completion events; its saved task is a fallback, not the primary CI runner. Do not repeat failures without new evidence. If the connector and production signing gates do not change keep checking quietly at the saved interval while continuing independent safe work. Stop only on completion, an explicit user stop, or platform/permission constraints that block all supported continuation. Keep provider credentials and live endpoint details out of this file.
